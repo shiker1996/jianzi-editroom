@@ -1,3 +1,4 @@
+import { visualPolicyFromManifest } from '../../../shared/domain/writing-stance.mjs';
 import { illustrateArticle } from './article-illustration.mjs';
 import { ensureArticleDesign, saveArticleDesign, visualBrief } from './article-design.mjs';
 import { choices, layouts } from './infographic-design.mjs';
@@ -246,7 +247,7 @@ export async function runArticleImagePipeline({gateway,store,batchId,candidateId
   const collectedSources=daily
     ? normalizeCollectedImageSources(news.flatMap(item=>Array.isArray(item.sources)?item.sources:[]))
     : [];
-  const visualPolicy=daily?'auto':readOptionalJson('00-skill-manifest.json').visualPolicy||'auto';
+  const visualPolicy=daily?'auto':visualPolicyFromManifest(readOptionalJson('00-skill-manifest.json'));
   const design = await ensureArticleDesign({gateway, store, batchId, candidateId:candidate.id, provider,
     workspaceRoot, workdir, markdown:original, signal, onProgress});
   const articleDesign = visualBrief(design);

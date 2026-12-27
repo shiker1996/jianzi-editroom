@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   citationPolicyForStance,
   deriveWritingStance,
-  visualPolicyForStance,
+  visualPolicyForStance, visualPolicyFromManifest,
   stanceOverlay,
 } from '../server/shared/domain/writing-stance.mjs';
 import { buildMaterialBrief } from '../server/shared/domain/material-brief.mjs';
@@ -15,11 +15,23 @@ test('文章类型默认推导写作立场，显式立场优先', () => {
   assert.equal(deriveWritingStance({ articleType: 'wechat-mp-tech-deep' }).stance, 'analysis');
 });
 
-test('观点文默认采用簇级归因并关闭自动图表', () => {
+test('观点文默认采用簇级归因并按需规划配图', () => {
   assert.equal(citationPolicyForStance('opinion'), 'cluster');
   const visual = visualPolicyForStance({ stance: 'opinion', articleType: 'wechat-mp-personal-writing' });
-  assert.equal(visual.policy, 'off');
+  assert.equal(visual.policy, 'auto');
   assert.match(stanceOverlay('opinion'), /不重复“据该来源”/);
+});
+
+test('报道不受来源数量限制，旧稿默认关闭可重规划，保留显式策略', () => {
+  for (const stance of ['report', 'opinion', 'analysis']) {
+    assert.equal(visualPolicyForStance({ stance, factBase: { claims: [] } }).policy, 'auto');
+    for (const explicit of ['off', 'manual_override'])
+      assert.equal(visualPolicyForStance({ stance, explicit }).policy, explicit);
+    const manifest = { pipelineVersion: 'v1', stanceSource: 'explicit', writingStance: stance, visualPolicy: 'off' };
+    assert.equal(visualPolicyFromManifest(manifest), stance === 'analysis' ? 'off' : 'auto');
+    assert.equal(visualPolicyFromManifest({ ...manifest, visualPolicySource: 'explicit' }), 'off');
+  }
+  assert.equal(visualPolicyFromManifest({ visualPolicy: 'off' }), 'off');
 });
 
 test('编辑底稿中的写作立场会进入规范化 material brief', () => {

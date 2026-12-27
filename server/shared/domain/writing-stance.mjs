@@ -42,20 +42,23 @@ export function citationPolicyForStance(_stance, { highImpact = false } = {}) {
   return 'cluster';
 }
 
-export function visualPolicyForStance({ stance, articleType = '', factBase = null, explicit = '' } = {}) {
+export function visualPolicyForStance({ stance, articleType = '', explicit = '' } = {}) {
   const requested = text(explicit).toLowerCase();
   if (['off', 'auto', 'manual_override'].includes(requested)) {
     return { policy: requested, reason: 'explicit' };
   }
   const normalized = normalizeWritingStance(stance);
-  if (normalized === 'opinion') return { policy: 'off', reason: 'opinion stance defaults to prose-first' };
-  if (normalized === 'report') {
-    const claims = Array.isArray(factBase?.claims) ? factBase.claims : [];
-    const groups = new Set(claims.map((claim) => claim?.source_group_id || claim?.sourceGroupId).filter(Boolean));
-    if (groups.size <= 1) return { policy: 'off', reason: 'single-source report has no default visual requirement' };
-  }
+  if (normalized === 'opinion') return { policy: 'auto', reason: 'illustrate narrative turns or supporting evidence when useful' };
+  if (normalized === 'report') return { policy: 'auto', reason: 'consider source evidence regardless of source count' };
   if (/tech-deep|tutorial/.test(text(articleType))) return { policy: 'auto', reason: 'technical structure may benefit from explanatory visuals' };
   return { policy: 'auto', reason: 'analysis may benefit from relationship or process visuals' };
+}
+
+// Older article pipelines persisted a stance-derived off without recording its origin.
+export function visualPolicyFromManifest(manifest = {}) {
+  const legacyDefault = manifest.visualPolicy === 'off' && !manifest.visualPolicySource
+    && manifest.stanceSource && manifest.pipelineVersion && ['opinion', 'report'].includes(manifest.writingStance);
+  return legacyDefault ? 'auto' : manifest.visualPolicy || 'auto';
 }
 
 export function stanceOverlay(stance) {
