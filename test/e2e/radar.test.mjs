@@ -239,7 +239,7 @@ test('热点雷达浏览器闭环：采集入队自动推荐、反馈、关注�
       await page.waitForSelector('#view-radar [data-radar-activity]:not([hidden])', { visible: true, timeout: 5000 });
       assert.match(await page.$eval('#view-radar [data-radar-activity]', node => node.innerText), /AI 分析队列正在执行|等待处理/);
       await page.waitForFunction(() => document.querySelectorAll('#view-radar .radar-news-item').length === 2, { timeout: 30000 });
-      assert.equal(await page.$eval('#view-radar [data-radar-activity]', node => node.hidden), true);
+      await page.waitForFunction(() => document.querySelector('#view-radar [data-radar-activity]')?.hidden === true, { timeout: 30000 });
       const listRows = await page.evaluate(() => [...document.querySelectorAll('#view-radar .radar-news-item')].map((row) => ({
         id: row.dataset.openEvent,
         title: row.querySelector('.radar-news-title')?.textContent?.trim() || '',
@@ -298,7 +298,7 @@ test('热点雷达浏览器闭环：采集入队自动推荐、反馈、关注�
         return { width: style.width, border: style.borderTopWidth, radius: style.borderRadius };
       });
       assert.ok(parseFloat(boundaryMark.width) > 0 && parseFloat(boundaryMark.border) > 0 && boundaryMark.radius !== '0px', '未核实项使用独立的证据边界样式标记');
-      assert.deepEqual(model.requests.slice(0, 5).map((request) => request.replayId), ['radar-facts', 'radar-relations', 'radar-catalog-tags', 'event-card', 'radar-value'], '首次分析先完成归组与近期事件标签/事件卡，再计算创作价值');
+      assert.deepEqual(model.requests.slice(0, 5).map((request) => request.replayId), ['radar-facts', 'radar-relations', 'radar-value', 'radar-catalog-tags', 'event-card'], '首次分析先归组与评估，再生成事件目录');
       const firstEventId = cards[0].id;
       assert.match(firstEventId, /^radar-/);
       await closeEventDrawer();
@@ -486,8 +486,8 @@ test('热点雷达浏览器闭环：采集入队自动推荐、反馈、关注�
       assert.ok(linked.linkedBatches.some((item) => item.id === batch.id && item.via === 'radar'));
       assert.equal((await workbench.api('/api/radar/items?mode=all&page=0')).items.length, 4, '建立专题不能删除或复制雷达素材');
       assert.deepEqual(model.requests.map((request) => request.replayId),
-        ['radar-facts', 'radar-relations', 'radar-catalog-tags', 'event-card', 'radar-value', 'radar-facts', 'radar-relations', 'radar-catalog-tags', 'event-card', 'radar-value', 'radar-value', 'radar-topics'],
-        '新素材自动触发归组与评估，反馈自动触发重评；选题拆解仍由按钮显式触发；关注、筛选和建专题不调用');
+        ['radar-facts', 'radar-relations', 'radar-value', 'radar-catalog-tags', 'event-card', 'radar-value', 'radar-facts', 'radar-relations', 'radar-value', 'radar-catalog-tags', 'event-card', 'radar-value', 'radar-value', 'radar-topics'],
+        '新素材触发归组与评估，补证和反馈触发重评；选题拆解由按钮显式触发');
 
       // 访问过热雷达后切到任务日志，雷达样式不能凭 ID 优先级覆盖 .view 的隐藏规则。
       await page.evaluate(() => {

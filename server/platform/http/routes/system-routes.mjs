@@ -127,6 +127,7 @@ export async function handleSystemRoutes(context) {
           value:String(searchParams.get('value')||'').slice(0,120),
           groupBy:['who','what','where'].includes(String(searchParams.get('groupBy')||''))?String(searchParams.get('groupBy')):'who',
           grouped:searchParams.get('grouped')==='1',
+          allRelevance:searchParams.get('allRelevance')==='1',
         }));
       } else if(request.method==='GET' && pathname==='/api/radar/sources'){
         json(response,200,{sources:radar.status()});

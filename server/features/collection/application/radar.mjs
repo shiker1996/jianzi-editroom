@@ -18,6 +18,7 @@ import { attachRadarEvidence, enrichRadarEvidence, publicEvidenceSummary, radarE
 
 import { currentJudgment, judgeRadar } from './radar-judgment.mjs';
 import { radarEvents } from '../../../../public/src/core/radar-events.js';
+import { radarRelevance } from './radar-relevance.mjs';
 
 const minute = 60000;
 const day = 86400000;
@@ -300,22 +301,42 @@ export class Radar {
     const run=(async()=>{
       const at=this.now();
       const result=await judgeRadar(this.db,this._guarded(models),{now:at});
-      let evidence=null;
+      this.snapshotHeat(at);
+      return result;
+    })();
+    this.analysis=run;
+    try{return await run;}finally{if(this.analysis===run)this.analysis=null;}
+  }
+
+  async evaluate(models=this.models){
+    if(!models||typeof models.complete!=='function')throw new Error('模型服务尚未就绪');
+    if(this.evaluation)return this.evaluation;
+    const run=(async()=>{
+      const at=this.now(),{events}=this._allEvents(at);
+      const result=await evaluateRadarEvents({
+        db:this.db,models:this._guarded(models),events,accountContext:this.accountContext(),
+        historyTitles:this.historyTitles(),feedbackContext:this.feedbackContext(),now:at,
+      });
       const evidenceOptions=radarEvidenceOptions(this.config);
       if(evidenceOptions.enabled){
-        const rawCandidates=this._allEvents(at).events;
-        const candidates=evidenceOptions.preferAccountValue
-          ? this._decorateEvents(rawCandidates,{now:at}) : rawCandidates;
-        const followedIds=candidates.filter(event=>this._followForEvent(event)).map(event=>String(event.id));
+        const categories=editorialCategoriesFor(this.accountContext());
+        const candidates=this._decorateEvents(events,{now:at}).filter(event=>{
+          const {state}=radarRelevance(event,categories);
+          return state==='relevant'||state==='protected'||(state==='observe'&&event.value?.score>=60);
+        });
+        const followedIds=candidates.filter(event=>event.followed).map(event=>String(event.id));
         const targets=selectRadarEvidenceTargets(candidates,{limit:evidenceOptions.autoEventLimit,followedIds,
           preferAccountValue:evidenceOptions.preferAccountValue});
-        evidence=await enrichRadarEvidence({db:this.db,events:targets,now:at,root:this.root,config:this.config,
+        const evidence=await enrichRadarEvidence({db:this.db,events:targets,now:at,root:this.root,config:this.config,
           options:{...radarEnrichOptions(this.config),perEventFetchLimit:evidenceOptions.perEventFetchLimit,
             maxConcurrentEvents:evidenceOptions.maxConcurrentEvents},
           store:this.store,fetcher:this.detailFetcher,repositoryInspector:this.repositoryInspector,
           consumerId:'radar-evidence',busy:()=>false});
+        result.evidence=evidence.summary;
+        const before=new Map(targets.map(event=>[String(event.id),eventEvidenceDigest(event)]));
+        if(this._allEvents(at).events.some(event=>before.has(String(event.id))&&before.get(String(event.id))!==eventEvidenceDigest(event)))
+          this.enqueueInference("evaluate","evidence-updated");
       }
-      this.snapshotHeat(at);
       // 仅最近事件进入标签/事件卡验证范围；历史事件组不补。目录增强失败不
       // 影响已完成的归组结果，下一次分析或入队会按指纹只重试未完成项。
       let catalog=null;
@@ -323,7 +344,10 @@ export class Radar {
       if(modelConfig){
         try{
           const canonicalByEvent=readRadarCanonicalMap(this.db);
-          const decorated=this._decorateEvents(this._allEvents(at).events,{now:at}).map(event=>({...event,catalogId:radarCatalogId(canonicalByEvent,event.id)}));
+          const categories=editorialCategoriesFor(this.accountContext());
+          const decorated=this._decorateEvents(this._allEvents(at).events,{now:at})
+            .filter(event=>radarRelevance(event,categories).state!=="excluded")
+            .map(event=>({...event,catalogId:radarCatalogId(canonicalByEvent,event.id)}));
           // 事件卡在“最近 50 个”之外优先覆盖推荐/热榜头部与已关注事件，
           // 保证前三个事件列表首屏都有可读摘要；每轮仍受 cardLimit 总量约束。
           const byRecommend=[...decorated].filter(event=>event.value&&!event.valueStale)
@@ -339,21 +363,7 @@ export class Radar {
             events:decorated,accountContext:this.accountContext(),store:this.store,root:this.root,now:at,priorityEventIds});
         }catch(error){catalog={error:String(error?.message||error)};}
       }
-      return {...result,catalog,evidence:evidence?.summary||null};
-    })();
-    this.analysis=run;
-    try{return await run;}finally{if(this.analysis===run)this.analysis=null;}
-  }
-
-  async evaluate(models=this.models){
-    if(!models||typeof models.complete!=='function')throw new Error('模型服务尚未就绪');
-    if(this.evaluation)return this.evaluation;
-    const run=(async()=>{
-      const at=this.now(),{events}=this._allEvents(at);
-      return evaluateRadarEvents({
-        db:this.db,models:this._guarded(models),events,accountContext:this.accountContext(),
-        historyTitles:this.historyTitles(),feedbackContext:this.feedbackContext(),now:at,
-      });
+      return {...result,catalog};
     })();
     this.evaluation=run;
     try{return await run;}finally{if(this.evaluation===run)this.evaluation=null;}
@@ -583,13 +593,19 @@ export class Radar {
       const attached=attachRadarCatalog(this.db,this._decorateEvents(rawEvents,{now:at}));
       let events=attached.events;
       const hasReadyCards=Boolean(this.db.prepare("SELECT 1 FROM radar_event_cards WHERE status='ready' LIMIT 1").get());
-      const cardOnly=['recommend','hot','rising','events'].includes(mode)&&hasReadyCards;
+      const showAllRelevance=options.allRelevance===true&&['hot','rising','events'].includes(mode);
+      const cardOnly=['recommend','hot','rising','events'].includes(mode)&&hasReadyCards&&!showAllRelevance;
+      const categoryNames=editorialCategoriesFor(this.accountContext());
+      events=events.map(event=>({...event,relevance:radarRelevance(event,categoryNames)}));
+      const excludedCount=events.filter(event=>event.relevance.state==='excluded').length;
       if(cardOnly)events=events.filter(event=>event.eventCardStatus==='ready'&&event.eventCard?.conclusion);
+      if(!showAllRelevance&&['hot','rising','events','recommend'].includes(mode))
+        events=events.filter(event=>event.relevance.state!=='excluded'
+          &&(!['hot','rising'].includes(mode)||event.relevance.state!=='observe'));
       const cardedCandidateCount=events.length;
       const progressCount=events.filter(event=>event.followed&&event.newProgress).length;
       const followCount=this.db.prepare('SELECT count(*) AS n FROM radar_follows').get().n;
       const valueCount=events.filter(event=>event.value&&!event.valueStale).length;
-      const categoryNames=editorialCategoriesFor(this.accountContext());
       const taggedEvents=events.filter(event=>event.tagStatus==='ready');
       const validCategories=new Set(categoryNames);
       const eventCategory=event=>{const category=radarEventCategory(event);return validCategories.has(category)?category:'未分类';};
@@ -623,7 +639,7 @@ export class Radar {
       const grouped = mode==='events'&&options.grouped
         ? radarDimensionGroups(events,options.groupBy)
         : null;
-      return {items:events.slice(page*50,page*50+50),more:total>(page+1)*50,total,
+      return {items:events.slice(page*50,page*50+50),more:total>(page+1)*50,total,excludedCount,showAllRelevance,
         materials:cardOnly?events.reduce((sum,event)=>sum+(event.items?.length||0),0):rows.length,
         cardOnly,totalCarded:cardOnly?cardedCandidateCount:null,
         judged:result?.judged||0,merged:rawEvents.filter(event=>event.decision).length,analyzed:result?.size||0,

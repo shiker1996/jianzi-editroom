@@ -148,8 +148,8 @@ test('雷达近期事件自动打标、事件卡与分类/维度筛选', async (
   ]);
   const calls = [], valuePayloads = [];
   const models = catalogModels({ calls, valuePayloads });
-  const analyzed = await radar.analyze(models);
-  await radar.evaluate(models);
+  await radar.analyze(models);
+  const analyzed = await radar.evaluate(models);
   assert.equal(analyzed.catalog.tags.generated, 3);
   assert.equal(analyzed.catalog.cards.generated, 3);
   assert.ok(calls.includes('radar-catalog-tags'));
@@ -201,8 +201,8 @@ test('雷达近期事件自动打标、事件卡与分类/维度筛选', async (
 
   const tagCalls = calls.filter((purpose) => purpose === 'radar-catalog-tags').length;
   const cardCalls = calls.filter((purpose) => purpose === 'event-card').length;
-  const cached = await radar.analyze(models);
-  assert.equal(cached.cached, true);
+  assert.equal((await radar.analyze(models)).cached, true);
+  const cached = await radar.evaluate(models);
   assert.equal(cached.catalog.tags.cached, 3);
   assert.equal(cached.catalog.cards.cached, 3);
   assert.equal(calls.filter((purpose) => purpose === 'radar-catalog-tags').length, tagCalls, '相同事件证据复用标签缓存');
@@ -393,6 +393,7 @@ test('事件卡证据保留长 RSS 摘要中后段数字，并约束参数只归
   const eventInputs = [], systemPrompts = [];
   const models = catalogModels({ eventInputs, systemPrompts });
   await radar.analyze(models);
+  await radar.evaluate(models);
   const input = eventInputs.find((event) => /Kimi|Flash/.test(event.representative_title));
   assert.ok(input, '事件卡模型应收到 Kimi 事件输入');
   const article = input.articles.find((item) => item.url?.includes('huxiu.com/article/4915727'));
