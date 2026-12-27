@@ -13,7 +13,7 @@
 
 | 入口 | 实现位置 | 说明 |
 | --- | --- | --- |
-| 雷达自动补证 | `server/features/collection/application/radar.mjs` `Radar.evaluate` | 价值评估后筛选相关、人工保留及高分观察事件；默认每轮最多 12 个，关注优先，其他按补证配置排序。证据变化时重新入队评估 |
+| 雷达自动补证 | `server/features/collection/application/radar.mjs` `Radar.evaluate` | 价值评估后筛选相关、人工保留及高分观察事件；默认每轮最多 12 个，关注优先，其次为证据未就绪且有效价值评分 ≥70、账号匹配度 ≥60 的事件，同级按补证配置排序。证据变化时重新入队评估 |
 | 手动“补充详情” | `Radar.enrich` | 沿用原按钮与预算；抓到正文后同时刷新同事件证据快照，不让详情与快照分叉 |
 | 创作记录懒回填 | `server/features/collection/application/radar-evidence-batch.mjs` `ensureBatchRadarEvidence` | 对已存在但无快照的 radar 创作记录，直接从已保存的成员 URL 补证并更新 `hotspots.raw_json`，不要求重建记录 |
 | 自动研判入口 | `server/features/batches/application/auto-pipeline.mjs` | `radarEvidence.enabled` 时，在复用雷达标签/事件卡和 `runResearchPipeline` 之前执行补证/复用 |

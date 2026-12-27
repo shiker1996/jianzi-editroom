@@ -18,7 +18,7 @@ import { attachRadarEvidence, enrichRadarEvidence, publicEvidenceSummary, radarE
 
 import { currentJudgment, judgeRadar } from './radar-judgment.mjs';
 import { radarEvents } from '../../../../public/src/core/radar-events.js';
-import { radarRelevance } from './radar-relevance.mjs';
+import { radarRelevance, highAccountFit } from './radar-relevance.mjs';
 
 const minute = 60000;
 const day = 86400000;
@@ -320,7 +320,7 @@ export class Radar {
       const evidenceOptions=radarEvidenceOptions(this.config);
       if(evidenceOptions.enabled){
         const categories=editorialCategoriesFor(this.accountContext());
-        const candidates=this._decorateEvents(events,{now:at}).filter(event=>{
+        const candidates=attachRadarCatalog(this.db,this._decorateEvents(events,{now:at})).events.filter(event=>{
           const {state}=radarRelevance(event,categories);
           return state==='relevant'||state==='protected'||(state==='observe'&&event.value?.score>=60);
         });
@@ -343,11 +343,9 @@ export class Radar {
       const modelConfig=models?.config||this.models?.config||null;
       if(modelConfig){
         try{
-          const canonicalByEvent=readRadarCanonicalMap(this.db);
           const categories=editorialCategoriesFor(this.accountContext());
-          const decorated=this._decorateEvents(this._allEvents(at).events,{now:at})
-            .filter(event=>radarRelevance(event,categories).state!=="excluded")
-            .map(event=>({...event,catalogId:radarCatalogId(canonicalByEvent,event.id)}));
+          const decorated=attachRadarCatalog(this.db,this._decorateEvents(this._allEvents(at).events,{now:at})).events
+            .filter(event=>radarRelevance(event,categories).state!=="excluded");
           // 事件卡在“最近 50 个”之外优先覆盖推荐/热榜头部与已关注事件，
           // 保证前三个事件列表首屏都有可读摘要；每轮仍受 cardLimit 总量约束。
           const byRecommend=[...decorated].filter(event=>event.value&&!event.valueStale)
@@ -358,7 +356,10 @@ export class Radar {
             .slice(0,RADAR_CATALOG_PRIORITY_LIMIT);
           const followed=[...decorated].filter(event=>event.followed)
             .sort((a,b)=>Number(b.time||0)-Number(a.time||0)).slice(0,RADAR_CATALOG_PRIORITY_LIMIT);
-          const priorityEventIds=[...new Set([...byRecommend,...byHeat,...followed].map(event=>String(event.id)))];
+          const highFit=decorated.filter(event=>highAccountFit(event)&&event.time>=at-72*3600000
+            &&(event.eventCardStatus!=='ready'||!event.eventCard?.conclusion))
+            .sort((a,b)=>b.value.score-a.value.score||b.time-a.time).slice(0,RADAR_CATALOG_PRIORITY_LIMIT);
+          const priorityEventIds=[...new Set([...byRecommend,...byHeat,...followed,...highFit].map(event=>String(event.id)))];
           catalog=await refreshRadarCatalog({db:this.db,models:this._guarded(models),modelConfig,
             events:decorated,accountContext:this.accountContext(),store:this.store,root:this.root,now:at,priorityEventIds});
         }catch(error){catalog={error:String(error?.message||error)};}
