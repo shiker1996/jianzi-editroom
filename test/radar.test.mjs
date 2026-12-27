@@ -115,7 +115,7 @@ function mockModels(facts,kind=()=> 'same',calls=[]){
     const rows=JSON.parse(messages[1].content);
     calls.push({purpose,rows});
     if(purpose==='radar-facts')return Object.fromEntries(rows.map(r=>[r.id,facts(r)]));
-    return {pairs:rows.map(([j,a,b])=>[j,kind(a,b),0.96,'报道汇总','报道涉及相同发布会'])};
+    return {pairs:rows.map(([j,a,b])=>[j,kind(a,b),0.96,'报道汇总','报道涉及相同发布会',[a.id,b.id]])};
   }};
 }
 function launch(title,object='桌面助手'){

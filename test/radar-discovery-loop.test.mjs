@@ -46,7 +46,7 @@ function mockModels({ calls = [], topics = true } = {}) {
       const progress = a.quote.includes('回应') || b.quote.includes('回应');
       const different = a.object !== b.object || a.subject === 'B公司' || b.subject === 'B公司';
       return [index, different ? 'no' : progress ? 'progress' : 'same', 0.96,
-        different ? '' : progress ? 'A 回应桌面助手争议' : 'A 发布桌面助手', different ? '' : '同一产品的后续事实'];
+        different ? '' : progress ? 'A 回应桌面助手争议' : 'A 发布桌面助手', different ? '' : '同一产品的后续事实', [a.id, b.id]];
     }) };
     if (purpose === 'radar-value') return { scores: payload.events.map(event => {
       const good = event.title.includes('桌面助手');

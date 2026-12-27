@@ -247,7 +247,7 @@ function radarRelationsJson(payload) {
     const related = a.subject === b.subject && a.object === b.object;
     const progress = related && (a.quote.includes('回应') || b.quote.includes('回应'));
     return [index, !related ? 'no' : progress ? 'progress' : 'same', related ? 0.96 : 0.1,
-      related ? '星河科技发布桌面助手 1.0' : '', related ? (progress ? '同一产品发布后的官方回应' : '同一主体的同一次发布') : ''];
+      related ? '星河科技发布桌面助手 1.0' : '', related ? (progress ? '同一产品发布后的官方回应' : '同一主体的同一次发布') : '', [a.id, b.id]];
   }) };
 }
 

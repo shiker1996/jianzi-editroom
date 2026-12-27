@@ -1,19 +1,23 @@
 import {ask,digest,extractionPrompt,extract,initCache,inputOf} from './radar-facts.mjs';
-import {arbitration,candidates,conflict,decide} from './radar-relations.mjs';
+import {arbitration,candidates,conflict,decide,hasEntityAnchor} from './radar-relations.mjs';
 import {reconcileRadarLineage} from './radar-lineage.mjs';
 
-// v4: Chinese function-word bigrams and the generic word "coding" no longer
-// create relation candidates. Bump so a snapshot built from those weak
-// candidates is re-judged.
-const version='cluster-review-v4';
+// v6: Corpus-adaptive DF/IDF blocking + shared external URL/repo anchors
+// (domain-agnostic across account personas), plus strict entity-anchor gating
+// for discussion merges so broad topic chatter never merges into an event.
+const version='cluster-review-v6';
 export function currentJudgment(db){
   const row=db.prepare('SELECT * FROM radar_judgment WHERE id=1').get();
   return row?{...row,groups:JSON.parse(row.groups_json)}:null;
 }
 
-function accepted([kind,confidence,title,why]){
-  return title && why && ((kind==='same' && confidence>=0.78) ||
-    (['progress','discussion'].includes(kind) && confidence>=0.90));
+function accepted(pair){
+  const [kind,confidence,title,why]=pair?.verdict||[];
+  if(!title||!why)return false;
+  if(kind==='same')return confidence>=0.78;
+  if(kind==='progress')return confidence>=0.90;
+  if(kind==='discussion')return confidence>=0.92 && hasEntityAnchor(pair.a,pair.b,pair.match);
+  return false;
 }
 function link(a,b){return [a.member,b.member].sort().join('|');}
 
@@ -42,7 +46,7 @@ function reconcileFromJudgment(db,groups,inputs,now){
 export function assemble(reports,pairs,history=new Map()){
   const links=new Map(),owners=new Map();
   for(const r of reports)owners.set(r.member,[r]);
-  const edges=pairs.filter(p=>accepted(p.verdict)).sort((a,b)=>
+  const edges=pairs.filter(p=>accepted(p)).sort((a,b)=>
     Number(a.match?.method==='cluster-review')-Number(b.match?.method==='cluster-review') ||
     Number(b.verdict[0]==='same')-Number(a.verdict[0]==='same') ||
     b.verdict[1]-a.verdict[1] || a.key.localeCompare(b.key));
@@ -102,7 +106,7 @@ export async function reviewBridges(db,models,clusters,pairs){
   const get=db.prepare('SELECT verdict FROM radar_pairs WHERE pair_key=?');
   const save=db.prepare('INSERT OR REPLACE INTO radar_pairs VALUES(?,?)');
   for(const p of pairs){
-    if(!accepted(p.verdict)||p.verdict[0]==='discussion')continue;
+    if(!accepted(p)||p.verdict[0]==='discussion')continue;
     const a=owner.get(p.a.member),b=owner.get(p.b.member);
     if(a===b||a.length+b.length>12)continue;
     const key=digest([reviewPrompt,...[a,b].map(g=>g.map(r=>r.hash).sort()).sort()]);
@@ -115,7 +119,7 @@ export async function reviewBridges(db,models,clusters,pairs){
       if(kind!=='same'||!Number.isFinite(confidence)||confidence<0.95||confidence>1||
          typeof title!=='string'||!title.trim()||typeof why!=='string'||!why.trim()||
          !Array.isArray(ids)||ids.length!==a.length+b.length||![...a,...b].every(r=>ids.includes(r.hotspotId)))return;
-      for(const x of cross)if(!x.prior||!accepted(x.prior.verdict)){
+      for(const x of cross)if(!x.prior||!accepted(x.prior)){
         fixes.push({a:x.a,b:x.b,key:key+link(x.a,x.b),verdict:['same',confidence,title,why],
           match:{method:'cluster-review',score:confidence}});
       }

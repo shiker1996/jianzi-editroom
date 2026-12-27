@@ -188,7 +188,7 @@ test('新素材入库只入队生产任务，后台 Radar 消费者自动完成�
     calls.push(purpose);
     const payload = JSON.parse(messages[1].content);
     if (purpose === 'radar-facts') return Object.fromEntries(payload.map(row => [row.id, [['星河科技', '发布', '桌面助手', '产品发布', '产品发布', row.title]]]));
-    if (purpose === 'radar-relations') return { pairs: payload.map(([index, a, b]) => [index, a.subject === b.subject && a.object === b.object ? 'same' : 'no', 0.96, '同一产品发布', '主体、动作和对象相同']) };
+    if (purpose === 'radar-relations') return { pairs: payload.map(([index, a, b]) => [index, a.subject === b.subject && a.object === b.object ? 'same' : 'no', 0.96, '同一产品发布', '主体、动作和对象相同', [a.id, b.id]]) };
     if (purpose === 'radar-value') return { scores: payload.events.map(event => ({ eventId: event.eventId, audienceFit: 90, usefulness: 85, informationGain: 80, differentiation: 75, evidenceAccess: 70, historyNovelty: 80, formatFit: 85, category: 'AI产品', format: '文章', reason: '贴合读者' })) };
     throw new Error(`意外阶段 ${purpose}`);
   } };
