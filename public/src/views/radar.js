@@ -17,6 +17,7 @@ const post=(action,data={})=>request("/api/radar/"+action,{method:"POST",body:JS
 let mode="recommend",page=0,category="",version=0,timer,legacy=false,appliedHash=null;
 let dimensionTab="who",dimensionFilter={dimension:"",value:""};
 let eventView="grouped";
+let showAllRelevance=false;
 let visible=[];
 let drawerEventId="";
 const activities=new Map();
@@ -311,6 +312,7 @@ function compactNewsEvent(event,index,{showSources=false}={}){
         <span class="radar-news-time">${time(event.time)}</span>
         <em class="radar-news-suggestion${value&&!event.valueStale?"":" is-pending"}">${esc(event.suggestion||"待评估")}</em>
         ${newsCategory?`<em>${esc(newsCategory)}</em>`:""}
+        ${showAllRelevance&&event.relevance?`<em title="${esc(event.relevance.reason)}">${esc(({excluded:"账号无关",observe:"观察",pending:"待评估",relevant:"账号相关",protected:"已保留"})[event.relevance.state]||"")}</em>`:""}
         ${tag?.marketScope&&tag.marketScope!=="未标注"?`<em>${esc(tag.marketScope)}</em>`:""}
         ${tag?.riskLevel&&tag.riskLevel!=="未评估"?`<em class="radar-news-risk">${esc(tag.riskLevel)}风险</em>`:""}
         ${state}
@@ -689,7 +691,8 @@ export default async function renderRadar(externalRoute){
   const query=new URLSearchParams({mode,page:String(page)});
   if(category)query.set("category",category);
   if(dimensionFilter.dimension&&dimensionFilter.value){query.set("dimension",dimensionFilter.dimension);query.set("value",dimensionFilter.value);}
-  if(mode==="events"){query.set("groupBy",dimensionTab);if(eventView==="grouped")query.set("grouped","1");}
+  if(showAllRelevance&&["hot","rising","events"].includes(mode))query.set("allRelevance","1");
+  if(mode==="events"){query.set("groupBy",dimensionTab);if(eventView==="grouped"&&!showAllRelevance)query.set("grouped","1");}
   let data=await request(`/api/radar/items?${query.toString()}`);
   if(current!==version)return;
   if(!review&&data.total===undefined&&["recommend","following","rising"].includes(mode)){mode="hot";page=0;return renderRadar();}
@@ -699,7 +702,7 @@ export default async function renderRadar(externalRoute){
   queueNotice=queueMessage(data.queue);
   currentData=data;
   if(!data.items.length&&page){page--;return renderRadar();}
-  const groupedTimeline=mode==="events"&&eventView==="grouped"&&data.grouped;
+  const groupedTimeline=mode==="events"&&eventView==="grouped"&&!showAllRelevance&&data.grouped;
   const groupedEvents=groupedTimeline?[...data.grouped.groups.flatMap(group=>group.events),...data.grouped.otherEvents]:[];
   visible=groupedTimeline?groupedEvents:data.items;
   const grouped=["recommend","hot","rising","events","following"].includes(mode);
@@ -733,6 +736,7 @@ export default async function renderRadar(externalRoute){
       ${currentBatch?`<button class="ghost-button radar-continue-batch" data-continue-batch="${esc(currentBatch.id)}" title="继续当前创作记录：${esc(currentBatch.title||"")}">继续当前创作记录 →</button>`:""}
       <button class="text-button" data-reload>刷新列表</button>
       <button class="text-button" data-go="sources">采集源与雷达设置 →</button>
+      ${["hot","rising","events"].includes(mode)&&!legacy?`<button class="ghost-button" data-relevance-toggle aria-pressed="${showAllRelevance}">${showAllRelevance?"返回账号筛选":"查看全量事件"} · 隐藏无关 ${data.excludedCount||0}</button>`:""}
       <button class="ghost-button" data-curated-basket ${data.count?"":"disabled"}>建立创作记录 · ${data.count||0}</button>
       <button class="primary-button" data-create ${data.count?"":"disabled"}>建立突发快评/图文 · ${data.count||0}</button>
     </div>
@@ -1014,6 +1018,7 @@ async function handleRadarClick(e){
     }
     if(d.dimensionClear!==undefined){dimensionFilter={dimension:"",value:""};page=0;}
     if(d.eventView){eventView=d.eventView;page=0;}
+    if("relevanceToggle" in d){showAllRelevance=!showAllRelevance;page=0;if(showAllRelevance)eventView="all";}
     if(d.hotSort){mode=d.hotSort;page=0;history.replaceState(null,"","#radar/"+mode);}
     if(d.pick)await post("pick",{id:Number(d.pick),picked:b.getAttribute("aria-pressed")!=="true"});
     if("reload" in d)await request(`/api/radar/items?mode=${encodeURIComponent(mode)}&page=${page}${category?`&category=${encodeURIComponent(category)}`:""}`);

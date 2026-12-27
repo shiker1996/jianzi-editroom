@@ -159,7 +159,7 @@ test('已有创作记录可按原始 URL 懒补证，不要求重建且保留旧
   assert.equal(inspections, 1);
 });
 
-test('雷达自动分析在目录与价值评估前先完成统一补证', async t => {
+test('雷达价值评估后为相关事件完成统一补证', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'radar-evidence-auto-'));
   const store = new Store(':memory:');
   t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -184,9 +184,14 @@ test('雷达自动分析在目录与价值评估前先完成统一补证', async
     if (purpose === 'radar-relations') {
       return { pairs: payload.map(([index, a, b]) => [index, 'same', 0.99, 'Blood language', '同一语言项目', [a.hotspotId, b.hotspotId]]) };
     }
+    if (purpose === 'radar-value') return { scores: payload.events.map(event => ({
+      eventId: event.eventId, audienceFit: 90, usefulness: 90, informationGain: 90, differentiation: 90,
+      evidenceAccess: 90, historyNovelty: 90, formatFit: 90, category: '开源项目与开发者生态', format: '文章', reason: '开发者工具',
+    })) };
     throw new Error(`unexpected purpose ${purpose}`);
   } };
-  const analyzed = await radar.analyze(models);
+  await radar.analyze(models);
+  const analyzed = await radar.evaluate(models);
   assert.equal(analyzed.evidence.targeted, 1);
   assert.equal(analyzed.evidence.ready, 1);
   assert.equal(fetched?.targetUrl, 'https://github.com/anomalyco/blood');

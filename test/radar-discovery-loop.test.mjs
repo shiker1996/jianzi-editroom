@@ -222,7 +222,7 @@ test('创作价值独立于热度，按账号画像评分、缓存、校准并�
   const lowValue = radar.list('events').items.find(item => item.title.includes('裁员'));
   assert.ok(lowValue.value.score < 60);
   assert.equal(lowValue.suggestion, '暂不创作');
-  assert.equal(radar.list('hot').items.some(item => String(item.id) === String(lowValue.id)), true, '低分事件仍可在热榜/事件全景查看');
+  assert.equal(radar.list('hot', 0, { allRelevance: true }).items.some(item => String(item.id) === String(lowValue.id)), true, '低分事件仍可在全量视图查看');
   assert.match(recommend.items[0].title, /桌面助手/);
   assert.equal(recommend.items[0].value.score, 82);
   assert.equal(recommend.items[0].value.category, 'AI产品');
