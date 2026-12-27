@@ -225,3 +225,13 @@ test('补证失败会保留 needs_evidence 与缺口，不静默伪装为低价�
   assert.equal(after.evidence.status, 'needs_evidence');
   assert.ok(after.evidence.gapCount >= 2);
 });
+
+test('高匹配缺证事件优先于普通热点，仍保留关注优先', () => {
+  const fit = { id: 'fit', score: 1, value: { score: 70, dimensions: { audienceFit: 60 } } };
+  const hot = { id: 'hot', score: 100, evidence: { status: 'ready' } };
+  for (const preferAccountValue of [true, false]) {
+    const pick = followedIds => selectRadarEvidenceTargets([hot, fit], { limit: 1, preferAccountValue, followedIds })[0].id;
+    assert.equal(pick([]), 'fit');
+    assert.equal(pick(['hot']), 'hot');
+  }
+});

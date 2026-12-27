@@ -1,3 +1,4 @@
+import { highAccountFit } from './radar-relevance.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fetchUrlContent } from '../../../platform/integrations/source-fetcher.mjs';
@@ -252,6 +253,11 @@ export function selectRadarEvidenceTargets(events = [], { limit = RADAR_EVIDENCE
   const followed = new Set(followedIds.map(String));
   const hasRepository = (event) => list(event.items).some((item) => Boolean(repositoryFromUrl(item.url)));
   const ranked = [...events].sort((left, right) => {
+    const needsEvidence = event => highAccountFit(event) && event.evidence?.status !== 'ready';
+    if (!followed.has(String(left.id)) && !followed.has(String(right.id))) {
+      const difference = Number(needsEvidence(right)) - Number(needsEvidence(left));
+      if (difference) return difference;
+    }
     if (preferAccountValue) {
       const isFollowed = (event) => Number(followed.has(String(event.id)));
       const priority = (event) => {

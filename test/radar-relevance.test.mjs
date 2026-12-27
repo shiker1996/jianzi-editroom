@@ -12,7 +12,7 @@ const event = (score, audienceFit, category = categories[0]) => ({
 test('仅过滤有效评估中明确低匹配的事件', () => {
   assert.equal(radarRelevance(event(25, 15, '未分类'), categories).state, 'excluded');
   assert.equal(radarRelevance(event(50, 25, '未分类'), categories).state, 'excluded');
-  assert.equal(radarRelevance(event(75, 85, '未分类'), categories).state, 'observe');
+  assert.equal(radarRelevance(event(75, 85, '未分类'), categories).state, 'relevant');
   assert.equal(radarRelevance(event(65, 80), categories).state, 'relevant');
   assert.equal(radarRelevance(event(50, 65), categories).state, 'observe');
 });
@@ -59,4 +59,14 @@ test('账号无关事件保留素材，默认隐藏且不自动补证', async t 
   assert.equal(radar.list('hot').total, 1);
   assert.equal(radar.list('events', 0, { allRelevance: true }).total, 2);
   assert.equal(store.db.prepare('SELECT count(*) n FROM radar_items').get().n, 2);
+});
+
+test('高匹配保护只接受有效评分，标签可补足账号分类', () => {
+  const state = e => radarRelevance(e, categories).state;
+  assert.equal(state(event(70, 60, '未分类')), 'relevant');
+  assert.equal(state(event(69, 60, '未分类')), 'observe');
+  assert.equal(state(event(70, 59, '未分类')), 'observe');
+  assert.equal(state({ ...event(80, 90, '未分类'), valueStale: true }), 'pending');
+  assert.equal(state({ ...event(65, 80, '未分类'), tags: { category: categories[0] } }), 'relevant');
+  assert.equal(state({ ...event(65, 80, '未分类'), tags: { category: '其他领域' } }), 'observe');
 });
