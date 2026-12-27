@@ -1,3 +1,4 @@
+import { visualPolicyForStance } from '../server/shared/domain/writing-stance.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { insertVisualFences } from '../server/features/articles/llm/visual-planner.mjs';
@@ -108,4 +109,25 @@ test('禁用的渲染工具即便被模型选中也不插入，已有图表不�
   const second = await illustrateArticle({...input,markdown:existing});
   assert.ok(second.markdown.includes(existing));
   assert.deepEqual(calls,['article-visual-plan']);
+});
+
+test('个人观点终稿按需规划图位，允许零图并尊重显式关闭', async () => {
+  const markdown = '# 我的看法\n\n这次公告改变了我对产品的判断。\n';
+  const calls = [];
+  const run = (placements, explicit = '') => illustrateArticle({
+    markdown, visualPolicy: visualPolicyForStance({ stance: 'opinion', explicit }).policy,
+    capabilities: { structured: true, fetch: true, search: true },
+    gateway: { complete: async ({ purpose }) => {
+      calls.push(purpose);
+      return { content: JSON.stringify({ placements: purpose === 'article-image-plan' ? placements : [] }) };
+    } },
+    store: { updateModelCall() {} }, provider: 'test', batchId: 'b', candidateId: 1,
+  });
+  const result = await run([{ type:'来源', content:'公告原文', afterExact:'这次公告改变了我对产品的判断。', suggestedSource:'官方公告', copyrightAction:'确认授权' }]);
+  assert.match(result.markdown, /IMG:来源/);
+  assert.doesNotMatch((await run([])).markdown, /IMG:来源/);
+  assert.equal(calls.filter(p => p === 'article-image-plan').length, 2);
+  calls.length = 0;
+  assert.equal((await run([], 'off')).visualPlan.skipped, true);
+  assert.deepEqual(calls, []);
 });
