@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { normalizeBrowserDate } from './date.mjs';
 import { privateIp, resolvePublicHost } from './network-safety.mjs';
 
 function fail(code,message){process.stderr.write(`${JSON.stringify({code,message})}\n`);process.exit(1);}
@@ -43,6 +44,6 @@ try{
     if(config.loginSelector&&await page.$(config.loginSelector))fail('AUTH_REQUIRED',`检测到登录页面元素：${config.loginSelector}`);
     const result=await page.evaluate((cfg)=>{const text=(root,selector)=>selector?(root.querySelector(selector)?.textContent||'').replace(/\s+/g,' ').trim():'';const nodes=[...document.querySelectorAll(cfg.itemSelector)];const items=nodes.map((node)=>{const link=cfg.linkSelector?node.querySelector(cfg.linkSelector):node;const href=link?.getAttribute(cfg.linkAttribute||'href')||'';return {title:text(node,cfg.titleSelector),url:href?new URL(href,location.href).href:'',summary:text(node,cfg.summarySelector),author:text(node,cfg.authorSelector),publishedAt:cfg.dateSelector?(()=>{const el=node.querySelector(cfg.dateSelector);if(!el)return '';const attr=(el.getAttribute(cfg.dateAttribute||'datetime')||'').replace(/\s+/g,' ').trim();return attr||(el.textContent||'').replace(/\s+/g,' ').trim();})():null};}).filter((item)=>item.title&&item.url);return {matched:nodes.length,items};},config);
     if(!result.matched||!result.items.length)fail('SELECTOR_MISMATCH','浏览器页面选择器未提取到有效结果');
-    process.stdout.write(JSON.stringify({status:'ok',items:[...new Map(result.items.map((item)=>[item.url,item])).values()].slice(0,config.limit||30),warnings:[],provenance:{fetchMethod:'isolated-browser',matched:result.matched,profileId:config.profileId}}));
+    process.stdout.write(JSON.stringify({status:'ok',items:[...new Map(result.items.map((item)=>[item.url,{...item,publishedAt:normalizeBrowserDate(item.publishedAt)}])).values()].slice(0,config.limit||30),warnings:[],provenance:{fetchMethod:'isolated-browser',matched:result.matched,profileId:config.profileId}}));
   }
 }catch(error){process.stderr.write(`${JSON.stringify({code:error.code||(/login|sign.?in|unauthorized/i.test(error.message)?'AUTH_REQUIRED':'NETWORK_ERROR'),message:error.message})}\n`);process.exitCode=1;}finally{await browser?.close().catch(()=>{});}
