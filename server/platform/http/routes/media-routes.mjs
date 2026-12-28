@@ -225,7 +225,7 @@ export async function handleMediaRoutes(context) {
       const skill = loadSkillBundle({workspaceRoot:root, skillName:'article-image-placeholders'});
       return json(response, 200, { candidateId:candidate.id, skill:skill.prompt, markdown:original,
         plannedMarkdown:readArticleImagePlan(workdir,finalPath), articleDesign:readArticleDesign(workdir,original),
-        instructions:'先通过 jianzi_article_visual_design 保存文章视觉方案，再依据 Skill 提交 placements 数组；空数组表示无需配图。' });
+        instructions:'先通过 jianzi_article_visual_design 保存文章视觉方案，再依据 Skill 提交 placements 数组；个人观点文章也按需规划叙事或证据图；空数组表示无需配图。' });
     }
     const design = readArticleDesign(workdir,original);
     if (!design) return json(response,409,{error:'请先提交文章视觉方案'});
