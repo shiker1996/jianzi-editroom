@@ -148,6 +148,80 @@ test('近期网页发布时间不能单独充当事件触发日期', () => {
   assert.equal(report.topic_candidates.length, 0);
 });
 
+test('用户从雷达显式选入的旧事件不被阶段3时效门禁淘汰', async () => {
+  const oldDate = new Date(Date.now() - 40 * 86400000).toISOString().slice(0, 10);
+  const oldEvent = {
+    ...event('E1', 1, '旧事件：发布时落后于竞品'),
+    latest_time: `${oldDate}T08:00:00Z`,
+    card: {
+      conclusion: '旧事件仍值得做发布窗口复盘',
+      confirmed_facts: [`${oldDate} 官方发布并开源`],
+      unverified: [],
+      timeline: [{ time: oldDate, fact: '官方发布并开源' }],
+    },
+  };
+  const base = buildDiscussionResearch({
+    events: [oldEvent], topK: 1, selectionMode: 'curated',
+    eventHeatRanking: { items: [{ eventId: 'E1', rank: 1, state: 'new_event', t: 90, eventValue: 90 }] },
+  });
+  assert.equal(base.policy.curation_mode, 'radar');
+  let topicMessages = '';
+  const gateway = withMainlines({
+    config: { providers: { fake: { maxOutputTokens: 20000 } } },
+    complete: async (request) => {
+      topicMessages = JSON.stringify(request.messages);
+      return { content: JSON.stringify({
+        topic_candidates: [{
+          candidate_title: '旧事件为什么会被说成发布即落后？', event_ids: ['E1'],
+          core_question: '发布窗口和竞品迭代节奏如何影响新模型的位置？',
+          angle: '从训练、发布与竞品迭代的时间差切入',
+          thesis_seed: '发布当天的排名不是静态能力排名，而是持续迭代中的时间截面。',
+          timeliness_status: 'current', freshness_date: oldDate,
+          freshness_basis: `${oldDate} 官方发布并开源`, freshness_source_ids: ['hotspot:1'],
+          answerability_status: 'answerable', answerability_basis: '官方事件事实与研判材料可回答',
+        }],
+        event_coverage: [{ event_id: 'E1', status: 'covered', candidate_indexes: [1] }],
+      }) };
+    },
+  }, [{ event_ids: ['E1'], relation_ids: [], claim: '旧事件仍可做深度复盘', evidence_basis: '事件事实' }],
+  [{ candidate_id: 'MR-T-001', expression_format: 'article', format_reason: '适合深度复盘' }]);
+  const result = await generateDiscussionResearchTopics({
+    gateway, events: [oldEvent], baseReport: base, provider: 'fake', workspaceRoot: process.cwd(),
+    researchReports: [{ event_id: 'E1', report_markdown: '旧事件研判报告' }],
+  });
+  assert.equal(result.topics.length, 1);
+  assert.equal(result.topics[0].freshness_date, oldDate);
+  assert.equal(result.topics[0].timeliness_status, 'needs_update');
+  assert.equal(result.topicInput.policy.curation_mode, 'radar');
+  assert.equal(result.topicInput.policy.freshness_window_hours, 168);
+  assert.match(topicMessages, /curation_mode=radar/);
+  assert.match(topicMessages, /不得仅因日期超过时效窗口而丢弃/);
+});
+
+test('普通热点的旧事件仍被阶段3时效门禁拒绝', () => {
+  const oldDate = new Date(Date.now() - 40 * 86400000).toISOString().slice(0, 10);
+  const oldEvent = {
+    ...event('E1', 1, '普通批次旧事件'),
+    latest_time: `${oldDate}T08:00:00Z`,
+    card: {
+      conclusion: '旧事件结论',
+      confirmed_facts: [`${oldDate} 旧事件发生`],
+      unverified: [],
+      timeline: [{ time: oldDate, fact: '旧事件发生' }],
+    },
+  };
+  const report = normalizeDiscussionResearchModel({
+    items: [], relations: [],
+    topic_candidates: [{
+      candidate_title: '普通批次不应把旧事件当新热点', event_ids: ['E1'],
+      core_question: '旧事件发生了什么？', angle: '从旧事实切入', thesis_seed: '旧事件仍可讨论',
+      timeliness_status: 'current', freshness_date: oldDate, freshness_basis: `${oldDate} 旧事件发生`,
+      freshness_source_ids: ['hotspot:1'], answerability_status: 'answerable', answerability_basis: '旧事实可回答',
+    }],
+  }, { events: [oldEvent], baseReport: baseReport([oldEvent]) });
+  assert.equal(report.topic_candidates.length, 0);
+});
+
 test('程序门禁拒绝没有具体差异或未知证据的对比关系', () => {
   const events = [event('E1', 1), event('E2', 2)];
   const base = baseReport(events);

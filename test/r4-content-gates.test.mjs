@@ -47,3 +47,28 @@ test('脑暴合法 JSON 但无有效 items 时重试并记录失败',async()=>{
   const cards=await brainstorm(gateway,store,selected,[],'b1','mock',()=>{},process.cwd());
   assert.deepEqual(cards,[]);assert.equal(failures.length,1);assert.equal(failures[0].errorCode,'empty_output');assert.equal(calls,2);
 });
+
+test('精选旧题的脑暴保留深度复盘入口并拒绝普通批次绕过近期事实',async()=>{
+  let messages='';
+  const gateway={config:{defaultProvider:'mock',providers:{mock:{maxOutputTokens:8000}}}, async complete(request){
+    messages=JSON.stringify(request.messages);
+    return {content:JSON.stringify({items:[{candidateId:'C001',status:'PASS'}]})};
+  }};
+  const store={updateModelCall(){}};
+  const selected=[{
+    candidateId:'C001', title:'旧题深度复盘',
+    topic_candidate:{
+      timeliness_status:'needs_update', freshness_date:'2026-11-02',
+      freshness_basis:'用户显式选入的旧事件，截至当前没有近期新进展',
+      freshness_source_ids:['hotspot:1'],
+      answerability_status:'answerable', answerability_basis:'官方事实可回答',
+    },
+  }];
+  const curated=await brainstorm(gateway,store,selected,[],'b1','mock',()=>{},process.cwd(),{curatedResearch:true});
+  assert.equal(curated.length,1);
+  assert.match(messages,/允许对旧事件做深度复盘/);
+  assert.match(messages,/timeliness_status/);
+  await brainstorm(gateway,store,selected,[],'b1','mock',()=>{},process.cwd());
+  assert.doesNotMatch(messages,/允许对旧事件做深度复盘/);
+  assert.match(messages,/必须沿用输入的近期触发事实/);
+});

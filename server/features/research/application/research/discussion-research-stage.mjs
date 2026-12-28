@@ -340,7 +340,12 @@ export function buildDiscussionResearchModelInput({ events = [], baseReport = {}
   const selectedEvents = events.filter((event) => selectedIds.has(idOf(event)));
   return {
     as_of: new Date().toISOString(),
-    policy: { top_k: baseReport.policy?.top_k ?? null, freshness_window_hours: baseReport.policy?.freshness_window_hours ?? 168, t_unchanged: true },
+    policy: {
+      top_k: baseReport.policy?.top_k ?? null,
+      freshness_window_hours: baseReport.policy?.freshness_window_hours ?? 168,
+      ...(baseReport.policy?.curation_mode ? { curation_mode: baseReport.policy.curation_mode } : {}),
+      t_unchanged: true,
+    },
     time_order: [...selectedEvents].sort((left, right) => String(left.latest_time || '').localeCompare(String(right.latest_time || ''))).map((event) => ({ event_id: idOf(event), latest_time: text(event.latest_time, 60) })),
     events: selectedEvents.map((event) => compactEvent(event, scope.get(idOf(event)), store)),
   };
@@ -553,6 +558,7 @@ export function buildSingleEventResearchModelInput({ event, scopeItem = {}, even
     policy: {
       top_k: baseReport.policy?.top_k ?? null,
       freshness_window_hours: baseReport.policy?.freshness_window_hours ?? 168,
+      ...(baseReport.policy?.curation_mode ? { curation_mode: baseReport.policy.curation_mode } : {}),
       one_model_interaction_per_event: true,
       native_web_search: searchGate.enabled !== false,
       search_gate_reason: searchGate.reason,
@@ -592,6 +598,8 @@ export function buildTopicResearchModelInput({ events = [], baseReport = {}, int
     as_of: new Date().toISOString(),
     policy: {
       top_k: baseReport.policy?.top_k ?? null,
+      freshness_window_hours: baseReport.policy?.freshness_window_hours ?? 168,
+      ...(baseReport.policy?.curation_mode ? { curation_mode: baseReport.policy.curation_mode } : {}),
       // 阶段 3 的依据是压缩后的研判摘要；完整报告和证据仍保留在本地产物中。
       requires_report_input: true,
       requires_research_basis: false,
@@ -641,6 +649,12 @@ export function buildDiscussionResearchModelMessages({ workspaceRoot, input = {}
   }
   if (phase === 'expression_decision') {
     phaseInstruction = '现在只执行第 4 阶段：表达形式决策。输入 angle_candidates 是上一阶段已经形成的角度，mainlines 是主线，creative_context 只用于判断作者意图，events 提供事实及可用仓库 URL。为每个 candidate_id 独立选择且仅选择一种表达形式：article（适合深入解释和论证）、event_cards（适合事实、时间线和对比图解）、tool_cards（适合具体工具的用途、操作和限制）、micro_post（适合今日头条微头条的单一事实提醒、澄清或简短观点，能够独立读懂且无需长篇论证）；不得因事件含 GitHub 来源就让所有角度选工具图文，不得改写候选事件或新增候选。输出 JSON {"decisions":[{"candidate_id":"MR-T-001","expression_format":"article|event_cards|tool_cards|micro_post","format_reason":"选择理由","repository_url":"仅 tool_cards 时填候选关联事件已有的 GitHub 仓库 URL","value_dimensions":{},"value_reason":"评分依据"}]}。每个 angle_candidates 的 candidate_id 必须返回恰好一条 decision。article 不填 value_dimensions，沿用既有文章评分和资格门禁；micro_post 必须包含 reader_value、evidence、account_fit、timeliness、concise_fit，依据不足给低分；event_cards 的 value_dimensions 必须包含 reader_value、evidence、account_fit、visual_clarity；tool_cards 必须包含 reader_value、evidence、account_fit、practical_use、usability，并必须提供可核对 repository_url，没有关联仓库时不得选 tool_cards。所有 value_dimensions 各项为 0–100 数字，依据不足给低分并在 value_reason 说明。用户意图只表示作者想表达什么，不能作为事实证据。';
+  }
+  if (phase === 'topic_generation' && input?.policy?.curation_mode === 'radar') {
+    phaseInstruction = phaseInstruction
+      .replace('仅有长期趋势、旧事件重述、来源网页新发布但事件本身无新进展，一律判 stale 或 needs_update，不生成候选。', '若没有近期新进展，须如实标记 stale 或 needs_update；但本批次由用户从雷达显式选定，不得仅因日期超过时效窗口而丢弃，应继续生成不冒充近期热点的深度分析候选。')
+      .replace('只允许 timeliness_status=current 且 answerability_status=answerable 的候选进入 topic_candidates；其余事件在 event_coverage 中标记 uncovered 并说明原因。', '本批次允许 timeliness_status 为 current、needs_update 或 stale；候选只要 answerability_status=answerable 且 freshness_date、freshness_basis、freshness_source_ids 可回指事件材料，即可进入 topic_candidates，不得因日期超窗标记 uncovered。');
+    phaseInstruction += '\n本批次 policy.curation_mode=radar 表示用户已显式选定事件。优先保留指定事件并生成不依赖“近期发生”的深度分析角度，但 freshness_date、freshness_basis、timeliness_status 必须如实反映历史事实，禁止把旧事写成新进展。';
   }
   if (phase === 'single_event' && input?.policy?.native_web_search === false) {
     phaseInstruction = phaseInstruction.replace(
@@ -743,13 +757,19 @@ function eventSourceAndDateMaps(input, normalizationContext) {
   return { sourceEvents, eventDates };
 }
 
-function freshnessDateIsValid(value, eventIds, asOf, maxAgeHours, eventDates) {
+function freshnessAgeInDays(value, asOf) {
   const freshnessDate = normalizeCalendarDate(value);
   const referenceDate = normalizeCalendarDate(asOf);
-  if (!freshnessDate || !referenceDate) return '';
-  const ageDays = Math.floor((Date.parse(referenceDate + 'T00:00:00Z') - Date.parse(freshnessDate + 'T00:00:00Z')) / 86400000);
+  if (!freshnessDate || !referenceDate) return null;
+  return Math.floor((Date.parse(referenceDate + 'T00:00:00Z') - Date.parse(freshnessDate + 'T00:00:00Z')) / 86400000);
+}
+
+function freshnessDateIsValid(value, eventIds, asOf, maxAgeHours, eventDates, { allowStale = false } = {}) {
+  const freshnessDate = normalizeCalendarDate(value);
+  const ageDays = freshnessAgeInDays(freshnessDate, asOf);
+  if (!freshnessDate || ageDays == null || ageDays < -1) return '';
   const maximumAgeDays = Math.ceil((Number(maxAgeHours) || 168) / 24);
-  if (ageDays < -1 || ageDays > maximumAgeDays) return '';
+  if (!allowStale && ageDays > maximumAgeDays) return '';
   const anchored = eventIds.some((eventId) => eventDates.get(eventId)?.has(freshnessDate));
   return anchored ? freshnessDate : '';
 }
@@ -1035,7 +1055,7 @@ function normalizeRelation(raw, selectedIds, allSources, index, allowedPairKeys 
 
 function normalizeTopic(raw, selectedIds, allSources, allowedRelations, index, allowedSignals = new Set(), sourceMap = new Map(), {
   requireBasis = false, allowedMaterials = new Set(), materialMap = new Map(),
-  sourceEvents = new Map(), eventDates = new Map(), asOf = '', freshnessWindowHours = 168, intentComments = [],
+  sourceEvents = new Map(), eventDates = new Map(), asOf = '', freshnessWindowHours = 168, curatedMode = false, intentComments = [],
 } = {}) {
   const eventIds = [...new Set(list(raw?.event_ids).map((item) => text(item, 100)).filter(Boolean))];
   const intentCommentRefs = filterIntentCommentRefs(raw?.intent_comment_ids, eventIds, intentComments);
@@ -1051,8 +1071,15 @@ function normalizeTopic(raw, selectedIds, allSources, allowedRelations, index, a
   const requestedFreshnessSources = [...new Set(sourceIdsOf({ source_ids: raw?.freshness_source_ids }, allSources, sourceMap, eventIds))]
     .filter((sourceId) => [...(sourceEvents.get(sourceId) || [])].some((eventId) => eventIds.includes(eventId)));
   const freshnessSourceIds = requestedFreshnessSources.slice(0, SOURCE_LIMIT);
-  const freshnessDate = freshnessDateIsValid(raw?.freshness_date, eventIds, asOf, freshnessWindowHours, eventDates);
-  const timelinessStatus = ['current', 'needs_update', 'stale'].includes(raw?.timeliness_status) ? raw.timeliness_status : 'stale';
+  const curatedSelection = curatedMode === true;
+  const freshnessDate = freshnessDateIsValid(raw?.freshness_date, eventIds, asOf, freshnessWindowHours, eventDates, { allowStale: curatedSelection });
+  const rawTimelinessStatus = ['current', 'needs_update', 'stale'].includes(raw?.timeliness_status) ? raw.timeliness_status : 'stale';
+  const freshnessAge = freshnessAgeInDays(freshnessDate, asOf);
+  const maximumAgeDays = Math.ceil((Number(freshnessWindowHours) || 168) / 24);
+  // 用户显式选入的旧题仍可进入创作，但不得被标成“近期触发”。
+  const timelinessStatus = curatedSelection && rawTimelinessStatus === 'current' && freshnessAge != null && freshnessAge > maximumAgeDays
+    ? 'needs_update'
+    : rawTimelinessStatus;
   const answerabilityStatus = ['answerable', 'broad', 'unsupported'].includes(raw?.answerability_status) ? raw.answerability_status : 'unsupported';
   const answerabilityBasis = text(raw?.answerability_basis, 500);
   const parsedReaderEntryScore = Number(raw?.reader_entry_score);
@@ -1072,7 +1099,7 @@ function normalizeTopic(raw, selectedIds, allSources, allowedRelations, index, a
     .map((item) => text(item, 100)).filter((item) => allowedRelations.has(item)))].slice(0, 8);
   if (!title || !eventIds.length || eventIds.some((item) => !selectedIds.has(item)) || !coreQuestion || !angle || !thesis) return null;
   // 资格门禁前移到选题漏斗：无当前事实触发点、来源或可回答的具体问题，不进入后续角度脑暴。
-  if (timelinessStatus !== 'current' || !freshnessBasis || !freshnessSourceIds.length || !freshnessDate) return null;
+  if ((!curatedSelection && timelinessStatus !== 'current') || !freshnessBasis || !freshnessSourceIds.length || !freshnessDate) return null;
   if (answerabilityStatus !== 'answerable' || !answerabilityBasis) return null;
   if (requireBasis && !relationIds.length && !signalRefs.length && !materialIds.length) return null;
   const evidenceLevels = [...new Set(sourceIds.map((sourceId) => levelForSource(sourceMap.get(sourceId))))];
@@ -1215,6 +1242,7 @@ export function normalizeDiscussionResearchModel(raw, { events = [], baseReport 
   const topics = list(raw.topic_candidates).map((item, index) => normalizeTopic(item, selectedIds, allSources, allowedRelations, index, allowedSignals, sourceMap, {
     requireBasis: requireTopicBasis, ...freshnessMaps, asOf: input.as_of,
     freshnessWindowHours: input.policy.freshness_window_hours,
+    curatedMode: input.policy.curation_mode === 'radar',
   })).filter(Boolean).slice(0, TOPIC_CANDIDATE_LIMIT);
   const topicCoverage = normalizeTopicCoverage(raw, input.events, topics);
   return {
@@ -1312,7 +1340,9 @@ function normalizeTopicPhaseOutput(raw, input) {
   ].map((signal) => signal.signal_id)));
   const topics = list(raw?.topic_candidates).map((item, index) => normalizeTopic(item, selectedIds, allSources, allowedRelations, index, allowedSignals, sourceMap, {
     requireBasis: false, allowedMaterials, materialMap, ...freshnessMaps, asOf: input?.as_of,
-    freshnessWindowHours: input?.policy?.freshness_window_hours, intentComments,
+    freshnessWindowHours: input?.policy?.freshness_window_hours,
+    curatedMode: input?.policy?.curation_mode === 'radar',
+    intentComments,
   })).filter(Boolean).slice(0, TOPIC_CANDIDATE_LIMIT);
   return { topics, coverage: normalizeTopicCoverage(raw, events, topics) };
 }
