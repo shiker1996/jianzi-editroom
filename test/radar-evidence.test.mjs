@@ -182,7 +182,7 @@ test('雷达价值评估后为相关事件完成统一补证', async t => {
       return Object.fromEntries(payload.map((row) => [row.id, ['Blood', '发布', 'Blood language', '发布', '开源发布', row.quote || row.title || 'Blood language']]));
     }
     if (purpose === 'radar-relations') {
-      return { pairs: payload.map(([index, a, b]) => [index, 'same', 0.99, 'Blood language', '同一语言项目', [a.hotspotId, b.hotspotId]]) };
+      return { pairs: payload.map(([index, a, b]) => [index, 'same', 0.99, 'Blood language', '同一语言项目', [a.id, b.id]]) };
     }
     if (purpose === 'radar-value') return { scores: payload.events.map(event => ({
       eventId: event.eventId, audienceFit: 90, usefulness: 90, informationGain: 90, differentiation: 90,
