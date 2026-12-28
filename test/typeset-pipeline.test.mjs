@@ -331,6 +331,9 @@ test('配图清单注释里的标题不会被当成文章章节', () => {
   const markdown = '# 标题\n\n正文。\n\n<!-- IMAGE-SUPPLY-LIST\n# 配图任务清单\n- 资料:01｜关键时间线｜版权动作：编辑制图\n-->';
   const html = '<article><h1>标题</h1><p>正文。</p><img src="images/资料-01.png" alt="关键时间线"></article>';
   assert.equal(htmlPreservesStructure(markdown, html), true);
+  const withFollowingSection = '# 标题\n\n<!-- 编辑说明\n# 非文章标题\n-->\n\n## 正文章节\n\n[来源](https://example.com)';
+  const withSectionHtml = '<article><h1>标题</h1><h2>正文章节</h2><a href="https://example.com">来源</a></article>';
+  assert.equal(htmlPreservesStructure(withFollowingSection, withSectionHtml), true);
 });
 
 test('统计卡在排版阶段自动生成，不需要工作台逐张点击', async (t) => {

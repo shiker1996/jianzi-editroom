@@ -1,7 +1,23 @@
+// 只用于结构计数前忽略 Markdown 中的 HTML 注释，不作为 HTML 输出过滤。
+function stripHtmlComments(markdown) {
+  const source = String(markdown);
+  let visible = '';
+  let index = 0;
+  while (index < source.length) {
+    const start = source.indexOf('<!--', index);
+    if (start === -1) return visible + source.slice(index);
+    visible += source.slice(index, start);
+    const end = source.indexOf('-->', start + 4);
+    if (end === -1) return visible;
+    index = end + 3;
+  }
+  return visible;
+}
+
 function markdownStructure(markdown) {
   // 配图规划使用 HTML 注释保存任务清单，其中可能出现以 # 开头的行。
   // 注释不属于读者可见的文章结构，不能参与标题、链接和图片计数。
-  const source = String(markdown).replace(/<!--[\s\S]*?-->/g, '');
+  const source = stripHtmlComments(markdown);
   return {
     headings: [...source.matchAll(/^#{1,3}\s+(.+)$/gm)].map((match) => match[1].replace(/[*_`]/g, '').trim()),
     links: [...source.matchAll(/(?<!!)\[[^\]]+\]\([^)]+\)/g)].length,
