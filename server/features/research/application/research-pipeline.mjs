@@ -1327,7 +1327,7 @@ export async function runResearchPipeline({ gateway, store, batchId, provider, w
   }
   const hasBrainstormInputs = brainstormInputs.length > 0;
   const cards = hasBrainstormInputs
-    ? await brainstorm(gateway,store,brainstormInputs,account,batchId,provider,onProgress,workspaceRoot)
+    ? await brainstorm(gateway,store,brainstormInputs,account,batchId,provider,onProgress,workspaceRoot,{curatedResearch})
     : [];
   if (!cards.length && hasBrainstormInputs) throw new Error('探索脑暴没有返回有效候选');
   if (!hasBrainstormInputs && !breaking) onProgress('文章池暂无可研判候选，已跳过探索脑暴；可查看图文池或补充分类证据后重试');
@@ -1356,7 +1356,7 @@ export async function runResearchPipeline({ gateway, store, batchId, provider, w
   if (supplemented.length) {
     onProgress(`已取得 ${supplemented.length} 条候选的补充来源，重新核对选题角度`);
     const inputs = supplemented.map((card) => candidateWithSupplement(card, supplements.find((item) => item.candidateId === card.candidateId)));
-    const results = await brainstorm(gateway, store, inputs, account, batchId, provider, onProgress, workspaceRoot);
+    const results = await brainstorm(gateway, store, inputs, account, batchId, provider, onProgress, workspaceRoot, { curatedResearch });
     reassessed = results.map((card) => ({
       ...card, candidateId: supplemented[Number(card.candidateId.slice(1)) - 1].candidateId,
     }));
