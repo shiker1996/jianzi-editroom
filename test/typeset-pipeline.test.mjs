@@ -327,6 +327,12 @@ test('仅本地图片占位符可进入公众号 HTML 且保留图片结构', ()
   assert.equal(htmlPreservesStructure(markdown, html), true);
 });
 
+test('配图清单注释里的标题不会被当成文章章节', () => {
+  const markdown = '# 标题\n\n正文。\n\n<!-- IMAGE-SUPPLY-LIST\n# 配图任务清单\n- 资料:01｜关键时间线｜版权动作：编辑制图\n-->';
+  const html = '<article><h1>标题</h1><p>正文。</p><img src="images/资料-01.png" alt="关键时间线"></article>';
+  assert.equal(htmlPreservesStructure(markdown, html), true);
+});
+
 test('统计卡在排版阶段自动生成，不需要工作台逐张点击', async (t) => {
   const markdown = '# 测试文章\n\n正文。\n\n<!-- IMG:资料:01 | 内容:四周统计 | 建议位置:“正文。”段后 | 比例:16:9 | 出处:工作台自动生成 | 版权:无需授权 -->\n<!-- IMG-DATA:资料:01 {"kind":"datacard","title":"四周统计","items":[{"label":"周期","value":"4 周"},{"label":"任务","value":"86 项"}]} -->\n';
   const { root, store, gateway } = createTypesetFixture(t, markdown);

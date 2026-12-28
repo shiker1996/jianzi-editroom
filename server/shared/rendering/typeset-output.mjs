@@ -1,5 +1,7 @@
 function markdownStructure(markdown) {
-  const source = String(markdown);
+  // 配图规划使用 HTML 注释保存任务清单，其中可能出现以 # 开头的行。
+  // 注释不属于读者可见的文章结构，不能参与标题、链接和图片计数。
+  const source = String(markdown).replace(/<!--[\s\S]*?-->/g, '');
   return {
     headings: [...source.matchAll(/^#{1,3}\s+(.+)$/gm)].map((match) => match[1].replace(/[*_`]/g, '').trim()),
     links: [...source.matchAll(/(?<!!)\[[^\]]+\]\([^)]+\)/g)].length,
