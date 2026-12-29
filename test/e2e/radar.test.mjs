@@ -590,6 +590,8 @@ test('话题榜从报道依据进入创作记录并启动深研',{timeout:60000}
     assert.equal(daily.topicTotal,1);
     // 升温走势面板：切换指标与点击时段柱条
     await page.waitForSelector('.rt-trend');
+    await page.click('.rt-trend-bin.has-value');
+    await page.waitForSelector('.rt-trend-detail [data-open-event]');
     await page.click('[data-trend-metric="reports"]');
     assert.equal(await page.$eval('.rt-trend',node=>node.dataset.metric),'reports');
     await page.click('.rt-trend-bin.has-value');

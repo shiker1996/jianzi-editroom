@@ -7,7 +7,59 @@ const sourcesOf=item=>item.origins?.length
   ?item.origins.map(o=>o.source||o.label).filter(Boolean)
   :String(item.sources||'').split(' · ').filter(Boolean);
 
-function series(events,now,hours,history,previouslyListed){
+const historicalKeys=t=>[t.key,...(t.aliases||[]).filter(a=>a.kind!=='issue').map(a=>a.key)];
+
+// The live catalog evicts old cards. Read the last saved membership and card
+// revision for the chart only, without resurrecting archived events in the feed.
+function archivedReports(db,topics,start,now){
+  const keys=new Set(topics.flatMap(historicalKeys));
+  const rows=db.prepare(`SELECT e.key,m.event_id,i.id,i.title,i.summary,i.published,i.first_seen
+    FROM radar_topic_entities e JOIN radar_topic_members m ON m.topic_id=e.id
+    JOIN radar_event_card_versions v ON v.id=(
+      SELECT id FROM radar_event_card_versions WHERE canonical_id=m.event_id ORDER BY revision DESC LIMIT 1)
+    JOIN json_each(v.item_ids_json) j JOIN radar_items i ON i.id=CAST(j.value AS INTEGER)
+    WHERE e.key IN (SELECT value FROM json_each(?)) AND m.last_seen>=?
+      AND coalesce(i.published,i.first_seen) BETWEEN ? AND ?`).all(JSON.stringify([...keys]),start,start,now);
+  const groups=new Map();
+  for(const row of rows){
+    if(!groups.has(row.key))groups.set(row.key,[]);
+    groups.get(row.key).push(row);
+  }
+  return groups;
+}
+
+function activity(rows,currentStories,topic,archive,bucket){
+  const available=new Map(rows.map(r=>[eventKey(r.event),String(r.event.id)]));
+  const seen=new Set(rows.map(r=>r.item.id));
+  const historical=[];
+  const archived={};
+  for(const key of historicalKeys(topic)){
+    for(const item of archive.get(key)||[]){
+      if(seen.has(item.id))continue;
+      seen.add(item.id);
+      const id=available.get(item.event_id)||'history:'+item.event_id;
+      historical.push({item,event:{id,canonicalId:item.event_id},time:timeOf(item,{})});
+    }
+  }
+  const events=new Set();
+  let reportCount=0;
+  const stories=!historical.length&&rows.every(r=>bucket(r.time))?currentStories:distinctStories([...rows.filter(r=>bucket(r.time)),...historical]
+    .sort((a,b)=>a.time-b.time||a.item.id-b.item.id));
+  for(const {item,event,time} of stories){
+    const bin=bucket(time);
+    if(!bin)continue;
+    const key=eventKey(event),id=available.get(key)||String(event.id);
+    if(!available.has(key))(archived[id]??={})[bin.start]={title:item.title,time};
+    events.add(key);
+    if(!bin.events.includes(id))bin.events.push(id);
+    if(!bin.reports.includes(id))bin.reports.push(id);
+    bin.reportCount++;
+    reportCount++;
+  }
+  return {events:events.size,reportCount,archived};
+}
+
+function series(events,now,hours,history,previouslyListed,topic,archive){
   const windowHours=hours===24?6:24;
   const since=now-windowHours*hour;
   const before=since-windowHours*hour;
@@ -23,19 +75,13 @@ function series(events,now,hours,history,previouslyListed){
   const stories=distinctStories(rows);
   const first=new Map(),sources=new Map();
   const recentIds=[];
-  let recent=0,previous=0,reportCount=0,heatChange=0,heatSamples=0;
+  const chart=activity(rows,stories,topic,archive,bucket);
+  let recent=0,previous=0,heatChange=0,heatSamples=0;
   for(const {event,item,time} of stories){
     const id=String(event.id),key=eventKey(event);
-    const bin=bucket(time);
-    if(bin){
-      bin.reportCount++;
-      reportCount++;
-      if(!bin.reports.includes(id))bin.reports.push(id);
-    }
     for(const name of sourcesOf(item))if(!sources.has(name))sources.set(name,time);
     if(first.has(key))continue;
     first.set(key,time);
-    if(bin)bin.events.push(id);
     if(time>=since){recent++;recentIds.push(id);}
     else if(time>=before)previous++;
     const oldScore=history.get(id);
@@ -52,11 +98,12 @@ function series(events,now,hours,history,previouslyListed){
   const status=isNew?'新上榜':delta>=2?'快速升温':delta>0?(previous?'持续升温':'重新活跃')
     :delta<0?'逐渐回落':recent?'保持活跃':'暂无新增';
   return {windowHours,since,binHours,bins,recent,previous,delta,newSources,sourceCount,
-    heatDelta,events:bins.reduce((n,b)=>n+b.events.length,0),reportCount,status,
+    heatDelta,...chart,status,
     recentIds:recentIds.reverse(),score:0};
 }
 
-export function topicTrends(db,ranking,events,now,hours=24){
+export function topicTrends(db,ranking,events,now,hours=24,includeHistory=true){
+  const archive=includeHistory?archivedReports(db,ranking.topics,now-hours*hour,now):new Map();
   const byId=new Map(events.map(e=>[String(e.id),e]));
   const cutoff=now-(hours===24?6:24)*hour;
   const heat=db.prepare('SELECT score FROM radar_heat WHERE event_id=? AND observed<=? AND observed>? ORDER BY observed DESC LIMIT 1');
@@ -65,7 +112,7 @@ export function topicTrends(db,ranking,events,now,hours=24){
   for(const topic of ranking.topics){
     const members=topic.eventIds.map(id=>byId.get(id));
     for(const id of topic.eventIds)if(!history.has(id))history.set(id,heat.get(id,cutoff,cutoff-hour)?.score);
-    topic.trend=series(members,now,hours,history,!!listed.get(topic.topicId,cutoff));
+    topic.trend=series(members,now,hours,history,!!listed.get(topic.topicId,cutoff),topic,archive);
   }
   const rising=ranking.topics.filter(t=>t.trend.delta>0);
   const peak=Math.max(1,...rising.map(t=>t.trend.recent));
