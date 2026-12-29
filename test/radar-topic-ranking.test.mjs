@@ -398,3 +398,49 @@ test('话题关注追踪新增事件、支持标为已看、跨合并保持并�
   assert.equal(radar.list('events',0,{topicPage:true,topicSort:'following',hours:24}).followedTopicCount,0);
   assert.throws(()=>radar.followTopic({topic:'AI编程',follow:false}),/尚未关注/);
 });
+
+test('首报在窗口外的事件仍按每小时进展展示，旧目录历史不改变新增事件与当前列表',async t=>{
+  const hour=3600000;
+  const {radar}=setup(t);
+  const now=radar.now(),db=radar.db;
+  const events=radar._allEvents().events;
+  events[0].items=[
+    {id:101,title:'首次报道',published:now-30*hour},
+    {id:501,title:'进展一',published:now-9*hour},
+    {id:502,title:'进展二',first_seen:now-hour},
+    {id:503,title:'进展三',published:now-hour+30000},
+    {id:504,title:'进展三',published:now-hour+31000},
+  ];
+  events[1].items[0].published=now-32*hour;
+  const opts={topicPage:true,hours:24,topic:'ai编程'};
+  const current=()=>radar.list('events',0,opts);
+  const before=current();
+  assert.equal(before.topicTrend.events,1);
+  assert.equal(before.topicTrend.reportCount,3);
+  assert.equal(before.topicTrend.recent,0);
+  assert.equal(before.topicTrend.previous,0);
+  assert.deepEqual(before.topicTrend.bins[15].events,['e1']);
+  assert.deepEqual(before.topicTrend.bins[23].events,['e1']);
+  assert.equal(before.topicTrend.bins[23].reportCount,2);
+  const topicId=before.topicRanking.find(t=>t.key===opts.topic).topicId;
+  db.prepare('INSERT INTO radar_topic_entities VALUES(?,?,?,?,?)').run(topicId,opts.topic,'AI编程',now-hour,now);
+  db.prepare('INSERT INTO radar_topic_members VALUES(?,?,?,?)').run(topicId,'past',now-hour,now);
+  db.prepare('INSERT INTO radar_event_card_versions(canonical_id,revision,card_json,item_ids_json,created_at) VALUES(?,?,?,?,?)')
+    .run('past',1,'{}','["601","602","603"]',now-hour);
+  const add=db.prepare('INSERT INTO radar_items(id,url,title,published,first_seen,last_seen) VALUES(?,?,?,?,?,?)');
+  for(const [id,title,age] of [[601,'历史报道',24],[602,'窗口之外',25],[603,'进展二',1]])
+    add.run(id,'https://example.org/'+id,title,now-age*hour,now,now);
+  const after=current();
+  assert.equal(after.topicTrend.events,2);
+  assert.equal(after.topicTrend.reportCount,4);
+  assert.equal(after.topicTrend.bins[0].events[0],'history:past');
+  assert.equal(after.topicTrend.recent,0);
+  assert.equal(after.topicTrend.score,before.topicTrend.score);
+  assert.equal(after.digest,before.digest);
+  assert.equal(after.items.length,2);
+  const {trendPanel}=await import('../public/src/views/radar-topic-page.js');
+  assert.match(trendPanel(after,String,'events',0),/历史报道/);
+  assert.doesNotMatch(trendPanel(after,String,'events',0),/data-open-event="history:/);
+  assert.equal(radar.list('events',0,{...opts,allRelevance:true}).topicTrend.events,1);
+  assert.equal(radar.list('events',0,{...opts,hours:72}).topicTrend.reportCount,7);
+});

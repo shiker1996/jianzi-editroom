@@ -814,11 +814,13 @@ export class Radar {
         return topicRanking.topics.map(t=>this.briefInput(mode,options,t.label,t.eventIds.map(id=>byId.get(id))));
       }
       const topicSort=['popular','rising','following'].includes(options.topicSort)?options.topicSort:'popular';
-      const rising=options.topicPage?topicTrends(this.db,topicRanking,events,at,options.hours||24):[];
+      // Archives contain the default topic membership, not historical category or account filters.
+      const includeHistory=mode==='events'&&!options.category&&!options.dimension&&!options.allRelevance;
+      const rising=options.topicPage?topicTrends(this.db,topicRanking,events,at,options.hours||24,includeHistory):[];
       if(options.topicPage&&topicSort==='rising')topicRanking.topics=rising;
       else if(options.topicPage&&topicSort==='following'){
         const missingTrends=followMeta.followingTopics.filter(t=>!t.trend);
-        if(missingTrends.length)topicTrends(this.db,{topics:missingTrends},events,at,options.hours||24);
+        if(missingTrends.length)topicTrends(this.db,{topics:missingTrends},events,at,options.hours||24,includeHistory);
         topicRanking.topics=followMeta.followingTopics;
       }
       const requestedTopic=normalizeRadarTopicKey(options.topic);

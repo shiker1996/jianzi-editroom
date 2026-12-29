@@ -15,7 +15,7 @@ function formatBinTime(ms,binHours){
   const hh=String(d.getHours()).padStart(2,"0");
   const mm=String(d.getMinutes()).padStart(2,"0");
   if(binHours<=1)return `${hh}:${mm}`;
-  return `${d.getMonth()+1}/${d.getDate()} ${hh}:00`;
+  return `${d.getMonth()+1}/${d.getDate()} ${hh}:${mm}`;
 }
 
 function sparklineHtml(series){
@@ -54,7 +54,12 @@ export function trendPanel(data,time,metric="events",selectedBin=-1){
   const endTime=formatBinTime(data.trendAt||bins.at(-1).start+trend.binHours*3600000,trend.binHours);
   const activeBin=selected>=0?bins[selected]:null;
   const activeIds=activeBin?(mode==="reports"?activeBin.reports||[]:activeBin.events||[]):[];
-  const activeEvents=activeIds.map(id=>eventsById.get(String(id))).filter(Boolean);
+  const activeEvents=activeIds.map(id=>{
+    const event=eventsById.get(String(id));
+    const saved=trend.archived?.[id]?.[activeBin.start];
+    if(saved)return `<div class="rt-event"><small>历史报道 · ${esc(time(saved.time))}</small><b>${esc(saved.title)}</b></div>`;
+    return event?eventButton(event,`<small>事件最近更新 · ${time(event.time)}</small><b>${esc(event.eventCard?.conclusion||event.title)}</b>`):"";
+  }).filter(Boolean);
   const binRange=bin=>`${formatBinTime(bin.start,trend.binHours)} – ${formatBinTime(bin.start+trend.binHours*3600000,trend.binHours)}`;
   return `<section class="rt-trend" id="rt-trend" data-metric="${mode}" data-selected-bin="${selected}">
     <div class="rt-trend-head">
@@ -64,7 +69,7 @@ export function trendPanel(data,time,metric="events",selectedBin=-1){
         ${trend.score>0?`<small class="rt-trend-score">升温指数 ${trend.score}</small>`:""}
       </div>
       <div class="rt-trend-switch" role="group" aria-label="走势指标">
-        <button type="button" class="${mode==="events"?"primary-button":"ghost-button"}" data-trend-metric="events" aria-pressed="${mode==="events"}">事件数 · ${trend.events||0}</button>
+        <button type="button" class="${mode==="events"?"primary-button":"ghost-button"}" data-trend-metric="events" aria-pressed="${mode==="events"}">活跃事件 · ${trend.events||0}</button>
         <button type="button" class="${mode==="reports"?"primary-button":"ghost-button"}" data-trend-metric="reports" aria-pressed="${mode==="reports"}">报道数 · ${trend.reportCount||0}</button>
       </div>
     </div>
@@ -85,8 +90,8 @@ export function trendPanel(data,time,metric="events",selectedBin=-1){
     <div class="rt-trend-axis"><span>${esc(firstTime)}</span><span>${esc(midTime)}</span><span>${esc(endTime)}</span></div>
     ${activeBin?`<div class="rt-trend-detail">
       <div class="rt-trend-detail-head"><small>${esc(binRange(activeBin))} · ${activeBin.events?.length||0} 个事件 · ${activeBin.reportCount||0} 篇报道</small></div>
-      ${activeEvents.length?activeEvents.map(event=>eventButton(event,`<small>${time(event.time)} · ${event.items.length} 篇报道</small><b>${esc(event.eventCard?.conclusion||event.title)}</b>`)).join(""):`<p class="muted">该时段暂无新增事件。</p>`}
-    </div>`:`<small class="rt-trend-hint">点击任意时段柱条可查看该时段内的事件</small>`}
+      ${activeEvents.length?activeEvents.join(""):`<p class="muted">该时段暂无报道。</p>`}
+    </div>`:`<small class="rt-trend-hint">按报道时间统计，同一事件每时段只计一次。${Object.keys(trend.archived||{}).length?"含已退出当前列表的历史事件。":""}点击柱条查看详情。</small>`}
   </section>`;
 }
 
@@ -120,10 +125,10 @@ export function topicDetail(data,time,error=""){
     ${followed&&newEventIds.size?`<button type="button" class="ghost-button" data-topic-follow-seen="${esc(data.activeTopic)}">标为已看 · ${newEventIds.size} 个新事件</button>`:""}
   </div>`:"";
   if(!items.length){
-    return `<header><small>话题速读 · 当前时间范围暂无关联事件</small>
+    return `<header><small>话题速读 · 当前列表暂无关联事件</small>
       <div class="rt-title-row"><h2># ${esc(data.topicLabel)}</h2>${followActions}</div>
       ${topicRelations(data)}
-      <p class="muted">当前时间范围内暂无关联事件。可切换上方「近3天」或「近7天」扩大范围，或保持关注等待新事件进入。</p>
+      <p class="muted">当前列表暂无关联事件。可切换上方「近3天」或「近7天」扩大范围，或保持关注等待新事件进入。</p>
     </header>
     ${trendPanel(data,time)}`;
   }
