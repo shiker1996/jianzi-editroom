@@ -409,11 +409,20 @@ export class Radar {
 
   _heatHistory(now){
     const bucket=Math.floor(now/heatBucket)*heatBucket;
-    const rows=this.db.prepare('SELECT event_id,score FROM radar_heat WHERE observed<? AND observed>=? ORDER BY event_id,observed DESC')
-      .all(bucket,now-7*day);
-    const history=new Map();
-    for(const row of rows)if(!history.has(row.event_id))history.set(row.event_id,row.score);
-    return history;
+    const since=now-7*day;
+    const lookup=this.db.prepare('SELECT score FROM radar_heat WHERE event_id=? AND observed<? AND observed>=? ORDER BY observed DESC LIMIT 1');
+    // Lazy Map backed by PRIMARY KEY(event_id, observed) seeks: avoids scanning 1M+ rows per request.
+    const cache=new Map();
+    const originalGet=cache.get.bind(cache);
+    cache.get=(eventId)=>{
+      const key=String(eventId);
+      if(cache.has(key))return originalGet(key);
+      const row=lookup.get(key,bucket,since);
+      const score=row?row.score:undefined;
+      cache.set(key,score);
+      return score;
+    };
+    return cache;
   }
 
   snapshotHeat(now=this.now()){
@@ -456,6 +465,13 @@ export class Radar {
   }
 
   _historyIndex(){
+    const stampRow=this.db.prepare(`SELECT
+      (SELECT count(*) FROM batches) AS bc,
+      (SELECT coalesce(max(updated_at),'') FROM batches) AS bu,
+      (SELECT count(*) FROM hotspots) AS hc,
+      (SELECT count(*) FROM hotspot_materials) AS mc`).get();
+    const stamp=`${stampRow.bc}:${stampRow.bu}:${stampRow.hc}:${stampRow.mc}`;
+    if(this._historyIndexCache?.stamp===stamp)return this._historyIndexCache.index;
     const index=new Map();
     const add=(url,batch)=>{
       const canonical=canonicalCollectedUrl(url);
@@ -471,6 +487,7 @@ export class Radar {
       FROM hotspot_materials hm JOIN hotspots h ON h.id=hm.hotspot_id JOIN batches b ON b.id=h.batch_id
       WHERE hm.url IS NOT NULL ORDER BY b.updated_at DESC LIMIT 5000`).all();
     for(const row of materials)add(row.url,row);
+    this._historyIndexCache={stamp,index};
     return index;
   }
 
@@ -542,7 +559,7 @@ export class Radar {
     return titles;
   }
 
-  _followForEvent(event,follows=new Map(this.db.prepare('SELECT * FROM radar_follows').all().map(row=>[row.event_id,row]))){
+  _followForEvent(event,follows=new Map(this.db.prepare('SELECT * FROM radar_follows').all().map(row=>[row.event_id,row])),judgmentGroups=null){
     const key=String(event.id);
     if(follows.has(key))return follows.get(key);
     // A followed singleton can later join a semantic cluster. Match through its
@@ -551,16 +568,41 @@ export class Radar {
       if(!/^\d+$/.test(row.event_id))continue;
       const anchor=Number(row.event_id);
       if(!event.items.some(i=>i.id===anchor))continue;
-      if((currentJudgment(this.db)?.groups||[]).filter(g=>g.ids.includes(anchor)).length!==1)continue;
+      const groups=judgmentGroups||(currentJudgment(this.db)?.groups||[]);
+      if(groups.filter(g=>g.ids.includes(anchor)).length!==1)continue;
       return row;
     }
     return null;
+  }
+
+  _creativeNotesIndex(){
+    const rows=this.db.prepare('SELECT * FROM radar_creative_notes ORDER BY updated_at DESC').all();
+    const byEvent=new Map(),byItem=new Map();
+    for(const row of rows){
+      const list=byEvent.get(row.event_id)||[];
+      list.push(row);
+      byEvent.set(row.event_id,list);
+      let itemIds=[];
+      try{itemIds=JSON.parse(row.item_ids_json||'[]');}catch{}
+      for(const id of itemIds){
+        const num=Number(id);
+        if(!Number.isFinite(num))continue;
+        const bucket=byItem.get(num)||[];
+        bucket.push(row);
+        byItem.set(num,bucket);
+      }
+    }
+    return {rows,byEvent,byItem};
   }
 
   _decorateEvents(events,{now}={}){
     if(!events.length)return events;
     const values=this._values(),topics=this._topics(),calibration=this._calibration();
     const follows=new Map(this.db.prepare('SELECT * FROM radar_follows').all().map(row=>[row.event_id,row]));
+    const feedbacks=new Map(this.db.prepare('SELECT event_id,verdict,reason,updated_at FROM radar_feedback').all().map(row=>[row.event_id,row]));
+    const notesIndex=this._creativeNotesIndex();
+    const hasNumericFollow=[...follows.values()].some(row=>/^\d+$/.test(row.event_id));
+    const judgmentGroups=hasNumericFollow?(currentJudgment(this.db)?.groups||[]):[];
     const explicit=new Map();
     for(const row of this.db.prepare(`SELECT l.event_id,l.batch_id,b.title,b.status,b.stage,b.lifecycle_status,b.updated_at
       FROM radar_event_links l JOIN batches b ON b.id=l.batch_id ORDER BY b.updated_at DESC`).all()){
@@ -571,8 +613,8 @@ export class Radar {
     const history=this._historyIndex();
     const articles=this._articlesByBatch();
     return events.map(event=>{
-      const key=String(event.id),value=values.get(key)||null,feedbackRow=this.db.prepare('SELECT verdict,reason,updated_at FROM radar_feedback WHERE event_id=?').get(key);
-      const followed=this._followForEvent(event,follows);
+      const key=String(event.id),value=values.get(key)||null,feedbackRow=feedbacks.get(key)||null;
+      const followed=this._followForEvent(event,follows,judgmentGroups);
       let seen=new Set();
       if(followed)try{seen=new Set(JSON.parse(followed.seen_ids||'[]'))}catch{}
       const newItems=followed?event.items.filter(item=>!seen.has(item.id)):[];
@@ -588,7 +630,16 @@ export class Radar {
         .sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)));
       const valueStale=!!value&&value.eventDigest!==eventEvidenceDigest(event);
       const adjustment=value&&!valueStale?calibration.adjustment(value.category):0;
-      return {...event,creativeNote:this.creativeNotesForEvent(event).map(row=>row.content).join('\n'),value,valueStale,topics:topics.get(key)||[],feedback:feedbackRow?{verdict:feedbackRow.verdict,reason:feedbackRow.reason,updatedAt:feedbackRow.updated_at}:null,
+      const matchedNotes=[];
+      if(notesIndex.rows.length){
+        const seenNotes=new Set();
+        for(const row of notesIndex.byEvent.get(key)||[]){if(!seenNotes.has(row)){seenNotes.add(row);matchedNotes.push(row);}}
+        for(const item of event.items||[]){
+          for(const row of notesIndex.byItem.get(Number(item.id))||[]){if(!seenNotes.has(row)){seenNotes.add(row);matchedNotes.push(row);}}
+        }
+        if(matchedNotes.length>1)matchedNotes.sort((a,b)=>Number(b.updated_at)-Number(a.updated_at));
+      }
+      return {...event,creativeNote:matchedNotes.map(row=>row.content).join('\n'),value,valueStale,topics:topics.get(key)||[],feedback:feedbackRow?{verdict:feedbackRow.verdict,reason:feedbackRow.reason,updatedAt:feedbackRow.updated_at}:null,
         followed:!!followed,newItems:newItems.map(item=>({id:item.id,title:item.title,url:item.url})),
         newProgress:newItems.length>0,progressKind,progressCount:newItems.length,linkedBatches,authored:linkedBatches.length>0,
         recommendScore:value&&!valueStale?Math.max(0,Math.min(100,value.score+adjustment)):null,
