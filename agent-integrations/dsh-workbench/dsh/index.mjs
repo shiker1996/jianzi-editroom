@@ -133,7 +133,7 @@ export function apply(ctx) {
     resource: async (request) => {
       const url = new URL(request.url);
       const requestedMode = String(url.searchParams.get('mode') || 'recommend');
-      const mode = ['recommend', 'hot', 'rising', 'events'].includes(requestedMode) ? requestedMode : 'recommend';
+      const mode = ['recommend', 'hot', 'rising', 'events', 'following'].includes(requestedMode) ? requestedMode : 'recommend';
       const page = Math.min(100, Math.max(0, Number(url.searchParams.get('page')) || 0));
       const args = { mode, page };
       const category = String(url.searchParams.get('category') || '').trim();
@@ -144,6 +144,13 @@ export function apply(ctx) {
         args.dimension = dimension;
         args.value = value;
       }
+      if (url.searchParams.get('topicPage') === '1') args.topicPage = true;
+      const topicSort = String(url.searchParams.get('topicSort') || '');
+      if (['popular', 'rising', 'following'].includes(topicSort)) args.topicSort = topicSort;
+      const hours = Number(url.searchParams.get('hours'));
+      if ([24, 72, 168].includes(hours)) args.hours = hours;
+      const topic = String(url.searchParams.get('topic') || '').trim().slice(0, 80);
+      if (topic) args.topic = topic;
       return json(await read('jianzi_radar_items', args));
     },
   }), 'jianzi: radar items route');

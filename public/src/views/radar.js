@@ -1,13 +1,14 @@
+import {topicPage,topicDetail,trendPanel} from "./radar-topic-page.js";
 import {radarEvents} from "../core/radar-events.js";
 import {radarEventSources,radarSourceMark} from "../core/radar-source-badges.js";
 import {request} from "../core/http.js";
 import {escapeHtml as esc,toast} from "../core/ui.js";
 import {state} from "../core/state.js";
-import {openBreakingBatch,openBatch,openCuratedBatch,syncBreakingDirections} from "./batch-drawer.js";
+import {openBreakingBatch,openBatch,startCuratedResearch,openCuratedBatch,syncBreakingDirections} from "./batch-drawer.js";
 
 const root=document.querySelector("#view-radar");
 const eventDrawer=document.querySelector("#radar-event-drawer");
-const tabs={recommend:"为我推荐",hot:"热榜",events:"事件全景",latest:"最新动态",all:"全部素材",following:"我的关注",basket:"选题篮"};
+const tabs={recommend:"为我推荐",hot:"热榜",topics:"话题榜",events:"事件全景",latest:"最新动态",all:"全部素材",following:"我的关注",basket:"选题篮"};
 const routeModes=new Set([...Object.keys(tabs),"rising"]);
 const roles={fact:"事实",heat:"热度",opinion:"观点",mixed:"混合"};
 const roleClasses={fact:"radar-role-fact",heat:"radar-role-heat",opinion:"radar-role-opinion",mixed:"radar-role-mixed"};
@@ -18,12 +19,15 @@ let mode="recommend",page=0,category="",version=0,timer,legacy=false,appliedHash
 let dimensionTab="who",dimensionFilter={dimension:"",value:""};
 let eventView="grouped";
 let showAllRelevance=false;
+let topic="",topicSort="popular",topicScope="events",topicHours=24;
 let visible=[];
 let drawerEventId="";
 const activities=new Map();
 const queueKinds={analyze:"语义归组与近期事件标签",evaluate:"创作价值评估"};
 let queueNotice="";
 let queueFailedKind="";
+let pendingUpdate="";
+let renderedSnapshot=null;
 let contextOpen=false;
 let currentData=null;
 const dimensionDefs={who:{label:"主体",tagKey:"subjects"},what:{label:"动作",tagKey:"actions"},where:{label:"场合",tagKey:"occasions"}};
@@ -34,7 +38,7 @@ function queueMessage(queue){
   const messages=[];
   if(queue.running){
     const job=queue.running;
-    messages.push(`AI 分析队列正在执行${queueKinds[job.kind]||job.kind}${job.attempts>1?`（第 ${job.attempts} 次尝试）`:""}…完成后会自动刷新。`);
+    messages.push(`AI 分析队列正在执行${queueKinds[job.kind]||job.kind}${job.attempts>1?`（第 ${job.attempts} 次尝试）`:""}…完成后会提示刷新。`);
   }
   if(queue.queued?.length){
     messages.push(`等待处理 ${queue.queued.length} 项：${queue.queued.map(job=>queueKinds[job.kind]||job.kind).join("、")}。`);
@@ -59,6 +63,84 @@ function activityNotice(){
   return `<div class="radar-activity" data-radar-activity role="status" aria-live="polite" ${messages.length?"":"hidden"}><span class="radar-activity-dot" aria-hidden="true"></span><span data-activity-copy>${messages.map(esc).join("<br>")}</span>${retry}</div>`;
 }
 
+function updateBannerHtml(){
+  return `<div class="radar-update-banner" data-radar-update-banner role="status" aria-live="polite" ${pendingUpdate?"":"hidden"}><span class="radar-update-dot" aria-hidden="true"></span><span data-update-copy>${esc(pendingUpdate)}</span><button type="button" class="primary-button" data-apply-updates>点击刷新</button></div>`;
+}
+
+function renderUpdateBanner(){
+  const banner=root.querySelector("[data-radar-update-banner]");
+  if(!banner)return;
+  banner.hidden=!pendingUpdate;
+  const copy=banner.querySelector("[data-update-copy]");
+  if(copy)copy.textContent=pendingUpdate;
+}
+
+function syncActivityBanner(){
+  const messages=activityMessages();
+  const retry=queueFailedKind?`<button class="ghost-button" data-queue-retry="${esc(queueFailedKind)}">重新入队${esc(queueKinds[queueFailedKind]||queueFailedKind)}</button>`:"";
+  for(const node of root.querySelectorAll("[data-radar-activity]")){
+    node.hidden=!messages.length;
+    const copy=node.querySelector("[data-activity-copy]");
+    if(copy)copy.innerHTML=messages.map(esc).join("<br>");
+    const existingRetry=node.querySelector("[data-queue-retry]");
+    if(existingRetry)existingRetry.remove();
+    if(retry)node.insertAdjacentHTML("beforeend",retry);
+  }
+}
+
+function radarSnapshot(data){
+  return {
+    total:Number(data?.total??data?.items?.length??0),
+    ids:(data?.items||[]).slice(0,25).map(item=>String(item?.id??"")).join(","),
+    progressCount:Number(data?.progressCount||0),
+    followedTopicUpdates:Number(data?.followedTopicUpdates||0),
+    analyzed:Number(data?.analyzed||0),
+    judged:Number(data?.judged||0),
+    valueCount:Number(data?.valueCount||0),
+    cards:Number(data?.catalog?.cards||0),
+    topicTotal:Number(data?.topicTotal||0),
+    risingTotal:Number(data?.risingTotal||0),
+  };
+}
+
+function pendingUpdateMessage(prev,next){
+  if(!prev||!next)return "";
+  const parts=[];
+  const newEvents=next.total-prev.total;
+  const newProgress=next.progressCount-prev.progressCount;
+  const newTopicUpdates=next.followedTopicUpdates-prev.followedTopicUpdates;
+  if(newEvents>0)parts.push(`有 ${newEvents} 个新事件`);
+  if(newProgress>0)parts.push(`有 ${newProgress} 条关注新进展`);
+  if(newTopicUpdates>0)parts.push(`有 ${newTopicUpdates} 个关注话题更新`);
+  if(parts.length)return `${parts.join(" · ")}，可手动刷新查看`;
+  if(prev.ids!==next.ids||prev.total!==next.total||prev.analyzed!==next.analyzed||prev.judged!==next.judged
+    ||prev.valueCount!==next.valueCount||prev.cards!==next.cards||prev.topicTotal!==next.topicTotal||prev.risingTotal!==next.risingTotal){
+    return "列表已有新进展或最新分析结果，可手动刷新查看";
+  }
+  return "";
+}
+
+function scheduleUpdateCheck(current,queryStr,queueActive){
+  clearTimeout(timer);
+  timer=setTimeout(async()=>{
+    if(current!==version||!root.classList.contains("active"))return;
+    let nextActive=queueActive;
+    try{
+      const fresh=await request(`/api/radar/items?${queryStr}`);
+      if(current!==version||!root.classList.contains("active"))return;
+      queueNotice=queueMessage(fresh.queue);
+      syncActivityBanner();
+      nextActive=Boolean(fresh.queue?.active);
+      const msg=pendingUpdateMessage(renderedSnapshot,radarSnapshot(fresh));
+      if(msg&&msg!==pendingUpdate){
+        pendingUpdate=msg;
+        renderUpdateBanner();
+      }
+    }catch{}
+    if(current===version&&root.classList.contains("active"))scheduleUpdateCheck(current,queryStr,nextActive);
+  },legacy?60000:queueActive?3500:15000);
+}
+
 function setActivity(token,message){
   if(token){
     if(message)activities.set(token,message);
@@ -79,8 +161,9 @@ function hashMode(force=false){
   appliedHash=location.hash;
   if(!location.hash.startsWith("#radar/review/")){
     const requested=location.hash.match(/^#radar\/([a-z-]+)$/)?.[1];
-    if(requested&&routeModes.has(requested)){mode=requested;page=0;return;}
-    if(location.hash==="#radar"){mode="recommend";page=0;category="";}
+    if(requested==="topics"){topicSort="popular";topicHours=24;topicScope="events";category="";dimensionFilter={dimension:"",value:""};showAllRelevance=false;}
+    if(requested&&routeModes.has(requested)){mode=requested;page=0;topic="";return;}
+    if(location.hash==="#radar"){mode="recommend";page=0;category="";topic="";}
   }
 }
 function currentTab(){return mode==="rising"?"hot":mode;}
@@ -670,6 +753,42 @@ function emptyState(data){
   return `<div class="radar-empty"><span class="kicker">NO SIGNALS YET</span><h3>暂无素材</h3><p>前往采集源管理，为来源选择自动发现模式或立即采集。外部工具也可直接推送素材。</p></div>`;
 }
 
+function topicScopeLabel(scope=mode){
+  return ({recommend:"当前推荐",hot:"近 72 小时热榜",rising:"近 72 小时升温榜",events:"近 7 天事件全景",following:"我的关注"}[scope]||"当前榜单");
+}
+
+function topicBoardHtml(data){
+  if(!Array.isArray(data.topicRanking))return "";
+  const topics=data.topicRanking;
+  const active=data.activeTopic||"";
+  const top=topics[0];
+  const total=Number.isFinite(Number(data.topicTotal))?Number(data.topicTotal):topics.length;
+  const items=topics.map((topic,index)=>{
+    const pressed=topic.key===active;
+    const width=Math.max(9,Math.round(topic.count/Math.max(1,top?.count||1)*100));
+    const example=topic.examples?.[0]?.title||"";
+    const heat=[Number(topic.heat)>0?`最高热度 ${topic.heat}`:"",topic.newEventCount>0?`+${topic.newEventCount} 新事件`:"",pressed?"已筛选":""].filter(Boolean).join(" · ");
+    return `<li><button type="button" class="radar-topic-rank-item${pressed?" is-active":""}" data-topic-filter="${esc(topic.key)}" aria-pressed="${pressed}" title="${esc(example?`涉及事件示例：${example}`:"筛选这个榜单话题")}">
+      <span class="radar-topic-rank-no">${String(index+1).padStart(2,"0")}</span>
+      <span class="radar-topic-rank-main">
+        <span class="radar-topic-rank-title"><b>${topic.followed?`<span class="rt-star" title="已关注话题">★</span> `:""}${esc(topic.label)}</b><small>${topic.count} 个事件</small></span>
+        ${heat?`<span class="radar-topic-rank-meta">${esc(heat)}</span>`:""}
+        <span class="radar-topic-rank-bar" aria-hidden="true"><i style="width:${width}%"></i></span>
+      </span>
+    </button></li>`;
+  }).join("");
+  const extra=total>topics.length?` · 共识别 ${total} 个话题，展示前 ${topics.length} 个`:"";
+  return `<aside class="radar-topic-board" aria-label="榜单话题排行">
+    <header class="radar-topic-board-head">
+      <span class="kicker">TOPIC RANKING</span>
+      <h3>榜单话题排行</h3><button class="text-button" data-all-topics>查看全部话题 →</button>
+      <p>同一个话题被多个事件提到，就会按涉及事件数排在这里。</p>
+    </header>
+    ${items?`<ol class="radar-topic-rank">${items}</ol>`:`<div class="radar-topic-board-empty"><strong>还没有重复出现的话题</strong><span>当前范围内至少两个事件同时提到一个话题后，会显示在这里。</span></div>`}
+    <footer class="radar-topic-board-foot">${esc(topicScopeLabel())} · 同一事件可计入多个话题${extra}。</footer>
+  </aside>`;
+}
+
 function groupHeader(data,tab){
   const facetCount=new Map((data.categoryFacets||[]).map(item=>[item.name,item.count]));
   const chips=(data.categories||[]).length?`<div class="radar-category-chips" aria-label="按创作分类筛选">
@@ -679,27 +798,37 @@ function groupHeader(data,tab){
   const sort=(tab==="hot"||tab==="rising")?`<div class="radar-sort"><button class="${tab==="hot"?"primary-button":"ghost-button"}" data-hot-sort="hot">最热</button><button class="${tab==="rising"?"primary-button":"ghost-button"}" data-hot-sort="rising">升温最快</button></div>`:"";
   const viewSwitch=tab==="events"?`<div class="radar-event-view-switch"><button type="button" class="${eventView==="grouped"?"primary-button":"ghost-button"}" data-event-view="grouped">按维度分组</button><button type="button" class="${eventView==="all"?"primary-button":"ghost-button"}" data-event-view="all">全部事件</button></div>`:"";
   const dims=dimensionPanel(data,tab);
-  return `${(chips||sort||viewSwitch)?`<div class="radar-filters">${chips}${sort}${viewSwitch}</div>`:""}${dims}`;
+  const activeTopic=data.topicRanking?.find(item=>item.key===data.activeTopic)||(data.activeTopic&&data.topicLabel?{label:data.topicLabel}:null);
+  const topicFilter=activeTopic?`<div class="radar-topic-filter" aria-label="当前话题筛选"><span>话题</span><b>${esc(activeTopic.label)}</b><small>${data.total} 个事件</small><button type="button" class="text-button" data-topic-filter="" aria-label="清除话题筛选">清除筛选</button></div>`:"";
+  return `${(chips||sort||viewSwitch)?`<div class="radar-filters">${chips}${sort}${viewSwitch}</div>`:""}${dims}${topicFilter}`;
 }
 
 export default async function renderRadar(externalRoute){
   const snapshot=location.hash.slice(0,3000).match(/^#radar\/review\/([0-9,;]+)$/);
   const review=snapshot?snapshot[1].split(";").slice(0,100).map(s=>({ids:[...new Set(s.split(",").map(Number))]})):[];
-  if(review.length)mode="events";else hashMode(Boolean(externalRoute));
+  if(review.length){mode="events";topic="";}else hashMode(Boolean(externalRoute));
   const current=++version;
   clearTimeout(timer);
-  const query=new URLSearchParams({mode,page:String(page)});
+  const inTopics=mode==="topics";
+  const priorSearch=inTopics&&root.querySelector("[data-rt-search]")?.value;
+  const priorScroll=inTopics&&root.querySelector(".rt-list")?.scrollTop;
+  const query=new URLSearchParams({mode:inTopics?topicScope:mode,page:String(page)});
+  if(inTopics){query.set("topicPage","1");query.set("topicSort",topicSort);query.set("hours",String(topicHours));}
   if(category)query.set("category",category);
   if(dimensionFilter.dimension&&dimensionFilter.value){query.set("dimension",dimensionFilter.dimension);query.set("value",dimensionFilter.value);}
-  if(showAllRelevance&&["hot","rising","events"].includes(mode))query.set("allRelevance","1");
+  if(showAllRelevance&&["hot","rising","events"].includes(inTopics?topicScope:mode))query.set("allRelevance","1");
+  if(topic)query.set("topic",topic);
   if(mode==="events"){query.set("groupBy",dimensionTab);if(eventView==="grouped"&&!showAllRelevance)query.set("grouped","1");}
   let data=await request(`/api/radar/items?${query.toString()}`);
   if(current!==version)return;
-  if(!review&&data.total===undefined&&["recommend","following","rising"].includes(mode)){mode="hot";page=0;return renderRadar();}
+  if(!review&&data.total===undefined&&["recommend","following","rising"].includes(mode)){mode="hot";page=0;topic="";return renderRadar();}
   if(review.length||((mode==="hot"||mode==="events")&&data.total===undefined))data=await localEvents(data,mode,page,review);
   if(current!==version)return;
   legacy=!review.length&&!!data.legacy;
+  topic=Array.isArray(data.topicRanking)?data.activeTopic||"":"";
   queueNotice=queueMessage(data.queue);
+  pendingUpdate="";
+  renderedSnapshot=radarSnapshot(data);
   currentData=data;
   if(!data.items.length&&page){page--;return renderRadar();}
   const groupedTimeline=mode==="events"&&eventView==="grouped"&&!showAllRelevance&&data.grouped;
@@ -713,6 +842,14 @@ export default async function renderRadar(externalRoute){
   const currentBatch=state.overview?.latest||null;
   const quickPickable=["recommend","hot","rising","following"].includes(mode);
   const quickAvailable=visible.some(event=>event?.items?.length)||page>0;
+  const listMain=`<div class="radar-list ${groupedTimeline?"radar-grouped-list":grouped?"panel radar-news-list":"panel"}">${groupedTimeline?groupedTimelineHtml(data.grouped):(data.items.length?(grouped?data.items.map((item,index)=>compactNewsEvent(item,index,{showSources:["hot","rising","recommend","events"].includes(mode)})).join(""):data.items.map(i=>itemRow(i)).join("")):emptyState(data))}</div>
+    ${groupedTimeline?"":`<div class="radar-toolbar radar-pager">
+      <button class="ghost-button" data-page="-1" ${page?"":"disabled"}>上一页</button><span>第 ${page+1} 页</span>
+      <button class="ghost-button" data-page="1" ${data.more?"":"disabled"}>下一页</button>
+      ${highest&&mode==="recommend"?`<small>优先展示推荐分最高的事件；不代表事实已经核实。</small>`:""}
+    </div>`}`;
+  const topicBoard=grouped&&!legacy?topicBoardHtml(data):"";
+  const resultsMain=inTopics?topicPage(data,time,[topicScope==="events"?"事件全景":topicScopeLabel(topicScope),dimensionFilter.value,showAllRelevance&&["events","hot","rising"].includes(topicScope)?"全量":""].filter(Boolean).join(" · "),topicHours,category):`${grouped&&!legacy?groupHeader(data,mode):""}${topicBoard?`<div class="radar-results-layout"><div class="radar-results-main">${listMain}</div>${topicBoard}</div>`:listMain}`;
   root.innerHTML=`
     <header class="radar-hero">
       <div class="radar-hero-copy">
@@ -728,7 +865,7 @@ export default async function renderRadar(externalRoute){
     <nav class="radar-tabs workspace-tablist" aria-label="热点雷达视图">
       ${Object.entries(tabs).map(([key,label])=>{
         const active=tab===key;
-        const badge=key==="basket"?` · ${data.count||0}`:key==="following"&&data.progressCount?` · ${data.progressCount}`:"";
+        const badge=key==="basket"?` · ${data.count||0}`:key==="following"&&data.progressCount?` · ${data.progressCount}`:key==="topics"&&data.followedTopicUpdates?` · ${data.followedTopicUpdates}`:"";
         return `<button data-tab="${key}" aria-pressed="${active}">${label}${badge}</button>`;
       }).join("")}
     </nav>
@@ -745,6 +882,7 @@ export default async function renderRadar(externalRoute){
       <details class="radar-quick-menu"><summary>选择批量范围</summary><span class="radar-quick-pick-actions">${[5,10,15].map(count=>`<button type="button" class="ghost-button" data-quick-curated="${count}">前 ${count} 个事件</button>`).join("")}</span></details>
     </div>`:""}
     ${activityNotice()}
+    ${updateBannerHtml()}
     ${legacy?'<p class="radar-legacy-note">当前服务仍是旧版本：新推荐、关注和角色评分暂不可用，页面先按单条素材展示。重启或更新后会使用服务端归组。</p>':""}
     ${grouped?`<details class="radar-context-details" ${contextOpen?"open":""}>
       <summary class="radar-context-summary">
@@ -755,18 +893,30 @@ export default async function renderRadar(externalRoute){
       <section class="radar-context"><div>${legacy?"当前服务尚未加载语义归组，暂按单条素材展示。":summary(data,mode)}</div>
       <div class="radar-context-actions"><span>${legacy?"旧服务兼容":`最多读取最新 2,000 条${data.catalog?` · 近期标签 ${data.catalog.tagged||0} · 事件卡 ${data.catalog.cards||0}`:""}`}</span></div></section>
     </details>
-      ${legacy?"":groupHeader(data,mode)}`:""}
-    <div class="radar-list ${groupedTimeline?"radar-grouped-list":grouped?"panel radar-news-list":"panel"}">${groupedTimeline?groupedTimelineHtml(data.grouped):(data.items.length?(grouped?data.items.map((item,index)=>compactNewsEvent(item,index,{showSources:["hot","rising","recommend","events"].includes(mode)})).join(""):data.items.map(i=>itemRow(i)).join("")):emptyState(data))}</div>
-    ${groupedTimeline?"":`<div class="radar-toolbar radar-pager">
-      <button class="ghost-button" data-page="-1" ${page?"":"disabled"}>上一页</button><span>第 ${page+1} 页</span>
-      <button class="ghost-button" data-page="1" ${data.more?"":"disabled"}>下一页</button>
-      ${highest&&mode==="recommend"?`<small>优先展示推荐分最高的事件；不代表事实已经核实。</small>`:""}
-    </div>`}`;
-  timer=setTimeout(()=>{
-    if(root.classList.contains("active")&&!root.contains(document.activeElement)&&!document.querySelector("dialog[open]"))
-      renderRadar().catch(e=>toast(e.message,"error"));
-    else if(root.classList.contains("active"))timer=setTimeout(()=>renderRadar().catch(e=>toast(e.message,"error")),legacy?30000:2000);
-  },legacy?60000:data.queue?.active?1500:3000);
+      `:""}
+    ${resultsMain}`;
+  if(inTopics){
+    const search=root.querySelector("[data-rt-search]");
+    if(search&&priorSearch&&data.activeTopic?.includes(priorSearch.trim().normalize("NFKC").toLowerCase())){
+      search.value=priorSearch;
+      search.dispatchEvent(new Event("input",{bubbles:true}));
+    }
+    const list=root.querySelector(".rt-list");
+    if(list&&priorScroll)list.scrollTop=priorScroll;
+    if(data.digest&&!data.brief){
+      query.set("topic",topic);
+      post("topic-brief?"+query.toString(),{digest:data.digest}).then(brief=>{
+        if(current!==version)return;
+        data.brief=brief;
+        root.querySelector(".rt-detail").innerHTML=topicDetail(data,time);
+      }).catch(error=>{
+        if(current===version)root.querySelector(".rt-detail").innerHTML=topicDetail(data,time,error.message);
+      });
+    }
+    scheduleUpdateCheck(current,query.toString(),Boolean(data.queue?.active));
+    return;
+  }
+  scheduleUpdateCheck(current,query.toString(),Boolean(data.queue?.active));
 }
 
 function fillBreaking({title,items,note,eventIds=[],itemIds=[]}){
@@ -948,7 +1098,19 @@ async function perform(control,action,{refresh=true}={}){
   }
 }
 
+root.addEventListener("input",e=>{
+  if(!e.target.matches("[data-rt-search]"))return;
+  const term=e.target.value.trim().normalize("NFKC").toLowerCase();
+  const ranks=[...root.querySelectorAll(".rt-rank[data-rank-key]")];
+  for(const rank of ranks)rank.hidden=![rank.dataset.rankKey,rank.dataset.aliases||""].some(value=>value.includes(term));
+  root.querySelector("[data-rt-empty]").hidden=ranks.some(rank=>!rank.hidden);
+});
+
 function handleRadarChange(e){
+  if(e.target.matches("[data-rt-category]")){
+    category=e.target.value;topic="";
+    return perform(e.target,async()=>{});
+  }
   const el=e.target;
   if(el.matches("[data-item-role]")){perform(el,()=>post("item-role",{id:Number(el.dataset.itemRole),role:el.value}));}
 }
@@ -960,6 +1122,51 @@ async function handleRadarClick(e){
   const b=e.target.closest("button");if(!b)return;
   const d=b.dataset;
   if(d.go)return;
+  if(d.topicRule){
+    const peer=d.peer||root.querySelector("[data-topic-peer]")?.value;
+    if(!peer)return toast("请先选择另一个话题");
+    return perform(b,async()=>{
+      await post("topic-rule",{a:currentData.activeTopic,b:peer,action:d.topicRule});
+      toast("已保存话题规则");
+    });
+  }
+  if(d.topicFollow){
+    const follow=d.topicFollow==="1";
+    return perform(b,async()=>{
+      await post("topic-follow",{topic:d.topicKey||currentData.activeTopic,follow});
+      toast(follow?"已关注话题；后续有新事件进入时会提示":"已取消关注话题");
+    });
+  }
+  if(d.topicFollowSeen){
+    return perform(b,async()=>{
+      await post("topic-follow-seen",{topic:d.topicFollowSeen});
+      toast("已将该话题新增事件标为已看");
+    });
+  }
+  if(d.trendMetric||"trendBin" in d){
+    const chart=b.closest(".rt-trend");
+    const metric=d.trendMetric||chart.dataset.metric;
+    const prev=Number(chart.dataset.selectedBin);
+    const index="trendBin" in d?(Number(d.trendBin)===prev?-1:Number(d.trendBin)):-1;
+    chart.outerHTML=trendPanel(currentData,time,metric,index);
+    root.querySelector(index<0?`[data-trend-metric="${metric}"]`:`[data-trend-bin="${index}"]`)?.focus({preventScroll:true});
+    return;
+  }
+  if(d.briefJump){root.querySelector("#rt-"+d.briefJump)?.scrollIntoView({block:"start"});return;}
+  if("researchAngle" in d){
+    const angle=currentData.brief?.angles[Number(d.researchAngle)];
+    if(!angle)return;
+    return perform(b,async()=>{
+      const note=[topic && "话题 · "+currentData.topicLabel,angle.title,angle.text,angle.gap&&"待核实 · "+angle.gap].filter(Boolean).join("\n");
+      const batch=await request("/api/batches/curated",{method:"POST",body:JSON.stringify({
+        title:angle.title,note,radarLink:{itemIds:angle.ids}
+      })});
+      state.activeBatchId=batch.id;
+      await openBatch(batch.id);
+      if(state.currentBatch?.id===batch.id && document.querySelector("#view-dashboard.active"))await startCuratedResearch();
+      else toast("创作记录已建立，请在记录中启动研判");
+    },{refresh:false});
+  }
   if(d.quickCurated){
     e.preventDefault();
     b.disabled=true;
@@ -1005,26 +1212,47 @@ async function handleRadarClick(e){
     });return;
   }
   await perform(b,async token=>{
+    if(d.topicSort){
+      topicSort=d.topicSort;topic="";page=0;
+    }
+    if(d.tab==="topics"||"allTopics" in d||"rtReset" in d)topicSort="popular";
+    if("allTopics" in d){
+      topicScope=mode;topicHours=24;
+      mode="topics";page=0;
+      history.replaceState(null,"","#radar/topics");appliedHash=location.hash;
+    }
+    if(d.rankKey){
+      if(!currentData.topicRanking.some(t=>t.key===d.rankKey))topicSort="popular";
+      topic=d.rankKey;
+      root.querySelector(".rt-tools")?.scrollIntoView({block:"start"});
+    }
+    if(d.rtHours||"rtReset" in d||d.tab==="topics"){
+      topicScope="events";topicHours=Number(d.rtHours)||24;topic="";
+      dimensionFilter={dimension:"",value:""};showAllRelevance=false;
+      if(!d.rtHours)category="";
+    }
     if(d.tab){
-      mode=d.tab;page=0;category="";dimensionFilter={dimension:"",value:""};history.replaceState(null,"","#radar/"+mode);
+      mode=d.tab;page=0;category="";topic="";dimensionFilter={dimension:"",value:""};history.replaceState(null,"","#radar/"+mode);
     }
     if(d.page)page+=Number(d.page);
     if(d.category!==undefined){category=d.category;dimensionFilter={dimension:"",value:""};page=0;}
-    if(d.dimensionTab){dimensionTab=d.dimensionTab;dimensionFilter={dimension:"",value:""};page=0;}
+    if(d.category!==undefined||d.dimensionTab||d.dimensionValue!==undefined||d.dimensionClear!==undefined)topic="";
+    if(d.dimensionTab){dimensionTab=d.dimensionTab;dimensionFilter={dimension:"",value:""};topic="";page=0;}
     if(d.dimensionValue!==undefined){
       const value=d.dimensionValue;
       const same=dimensionFilter.dimension===dimensionTab&&dimensionFilter.value===value;
-      dimensionFilter=same?{dimension:"",value:""}:{dimension:dimensionTab,value};page=0;
+      dimensionFilter=same?{dimension:"",value:""}:{dimension:dimensionTab,value};topic="";page=0;
     }
-    if(d.dimensionClear!==undefined){dimensionFilter={dimension:"",value:""};page=0;}
+    if(d.dimensionClear!==undefined){dimensionFilter={dimension:"",value:""};topic="";page=0;}
+    if("topicFilter" in d){topic=topic===d.topicFilter?"":d.topicFilter;page=0;}
     if(d.eventView){eventView=d.eventView;page=0;}
-    if("relevanceToggle" in d){showAllRelevance=!showAllRelevance;page=0;if(showAllRelevance)eventView="all";}
+    if("relevanceToggle" in d){showAllRelevance=!showAllRelevance;topic="";page=0;if(showAllRelevance)eventView="all";}
     if(d.hotSort){mode=d.hotSort;page=0;history.replaceState(null,"","#radar/"+mode);}
     if(d.pick)await post("pick",{id:Number(d.pick),picked:b.getAttribute("aria-pressed")!=="true"});
-    if("reload" in d)await request(`/api/radar/items?mode=${encodeURIComponent(mode)}&page=${page}${category?`&category=${encodeURIComponent(category)}`:""}`);
+    if("reload" in d||"applyUpdates" in d){pendingUpdate="";}
     if(d.queueRetry){
       const result=await post(d.queueRetry);
-      toast(result.deduplicated?"任务已在队列中，无需重复提交":"已重新入队，后台会继续处理并自动刷新");
+      toast(result.deduplicated?"任务已在队列中，无需重复提交":"已重新入队，后台会继续处理，完成后会提示刷新");
     }
     if("create" in d)await compose();
     if(d.follow){

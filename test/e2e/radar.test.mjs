@@ -238,8 +238,13 @@ test('热点雷达浏览器闭环：采集入队自动推荐、反馈、关注�
       await page.click('#view-radar [data-reload]');
       await page.waitForSelector('#view-radar [data-radar-activity]:not([hidden])', { visible: true, timeout: 5000 });
       assert.match(await page.$eval('#view-radar [data-radar-activity]', node => node.innerText), /AI 分析队列正在执行|等待处理/);
-      await page.waitForFunction(() => document.querySelectorAll('#view-radar .radar-news-item').length === 2, { timeout: 30000 });
       await page.waitForFunction(() => document.querySelector('#view-radar [data-radar-activity]')?.hidden === true, { timeout: 30000 });
+      await page.waitForSelector('#view-radar [data-radar-update-banner]:not([hidden])', { visible: true, timeout: 15000 });
+      assert.match(await page.$eval('#view-radar [data-radar-update-banner]', node => node.innerText), /新事件|新进展|最新分析结果/);
+      assert.equal((await page.$$('#view-radar .radar-news-item')).length, 0, '未点击手动刷新前不自动重绘列表');
+      await page.click('#view-radar [data-apply-updates]');
+      await page.waitForFunction(() => document.querySelectorAll('#view-radar .radar-news-item').length === 2, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector('#view-radar [data-radar-update-banner]')?.hidden === true, { timeout: 15000 });
       const listRows = await page.evaluate(() => [...document.querySelectorAll('#view-radar .radar-news-item')].map((row) => ({
         id: row.dataset.openEvent,
         title: row.querySelector('.radar-news-title')?.textContent?.trim() || '',
@@ -347,7 +352,9 @@ test('热点雷达浏览器闭环：采集入队自动推荐、反馈、关注�
       assert.equal(progressIngested.added, 1);
       assert.equal(progressIngested.queue.active, true, '采集入库后应自动生产分析任务');
       await waitForInference(workbench, queue => !queue.active && queue.last?.status === 'completed' && queue.last.kind === 'evaluate');
-      await page.waitForFunction(() => document.querySelector('#view-radar .radar-context')?.innerText.includes('4 条参与'), { timeout: 30000 });
+      await page.waitForSelector('#view-radar [data-radar-update-banner]:not([hidden])', { visible: true, timeout: 30000 });
+      await page.click('#view-radar [data-apply-updates]');
+      await page.waitForFunction(() => document.querySelector('#view-radar .radar-context')?.innerText.includes('4 条参与'), { timeout: 15000 });
       await page.click('#view-radar [data-tab="following"]');
       await page.waitForSelector('#view-radar .radar-news-item', { visible: true, timeout: 15000 });
       await openEventByIndex(0);
@@ -533,4 +540,96 @@ test('热点雷达浏览器闭环：采集入队自动推荐、反馈、关注�
     await model.close().catch(() => {});
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('话题榜从报道依据进入创作记录并启动深研',{timeout:60000},async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'topic-e2e-'));
+  const workspaceRoot=path.join(root,'workspace'),configRoot=path.join(root,'config');
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
+  fs.mkdirSync(path.join(workspaceRoot,'data'),{recursive:true});
+  fs.writeFileSync(path.join(workspaceRoot,'account-context.json'),JSON.stringify(accountContextFixture()));
+  const seed=new Store(path.join(workspaceRoot,'data','workbench.db'));
+  try{
+    for(const id of [1,2]){
+      seed.db.prepare('INSERT INTO radar_items(url,title,summary,first_seen,last_seen) VALUES(?,?,?,?,?)')
+        .run('https://example.org/'+id,id===1?'桌面助手引入“AI 编程”“AI Coding”':'远山零售讨论“AI 编程”“AI Coding”成本','开发团队讨论成本',Date.now(),Date.now());
+    }
+  }finally{seed.close();}
+  const model=await startFakeModel();
+  t.after(()=>model.close());
+  writeFixtureConfig(configRoot,fixtureConfig(model,root));
+  setCredentialFields(configRoot,'fixture','model-provider-fixture',{apiKey:'fixture-key'});
+  setCredentialFields(configRoot,'fixture','model-connection-fixture',{apiKey:'fixture-key'});
+  const app=await startWorkbench({projectRoot,workspaceRoot,configRoot,port:0});
+  const browser=await puppeteer.launch({headless:true,args:['--no-sandbox']});
+  try{
+    const page=await browser.newPage();
+    page.setDefaultTimeout(8000);
+    page.on('pageerror',e=>t.diagnostic(e.message));
+    page.on('response',async r=>{if(r.status()>=400)t.diagnostic(r.url()+' '+(await r.text()).slice(0,250));});
+    await waitForInference(app,q=>!q.active&&q.last?.kind==='evaluate');
+    const deadline=Date.now()+10000;
+    let daily;
+    do{
+      await new Promise(resolve=>setTimeout(resolve,250));
+      daily=await app.api('/api/radar/items?mode=events&topicPage=1');
+    }while(!daily.brief&&Date.now()<deadline);
+    assert.ok(daily.brief,'打开页面前后台已补齐速读');
+    await page.goto(app.baseUrl+'/#radar/events');
+    await page.waitForSelector('[data-all-topics]');
+    await page.evaluate(()=>document.querySelector('#first-run-dialog[open] [data-first-run-later]')?.click());
+    await page.click('[data-all-topics]');
+    await page.waitForSelector('[data-research-angle]',{timeout:15000}).catch(async error=>{
+      throw new Error(error.message+' '+await page.evaluate(()=>document.body.innerText.slice(-900))+' '+JSON.stringify((await app.api('/api/radar/items?mode=events&topicPage=1')).topicRanking));
+    });
+    await page.evaluate(()=>document.querySelector('#first-run-dialog[open] [data-first-run-later]')?.click());
+    assert.ok(page.url().endsWith('#radar/topics'));
+    assert.equal(await page.$eval('.rt-tools [data-rt-hours].primary-button',node=>node.dataset.rtHours),'24');
+    assert.equal(await page.$eval('.rt-sort-tabs .primary-button',node=>node.dataset.topicSort),'popular');
+    assert.equal(daily.rawTopicTotal,2);
+    assert.equal(daily.topicTotal,1);
+    // 升温走势面板：切换指标与点击时段柱条
+    await page.waitForSelector('.rt-trend');
+    await page.click('[data-trend-metric="reports"]');
+    assert.equal(await page.$eval('.rt-trend',node=>node.dataset.metric),'reports');
+    await page.click('.rt-trend-bin.has-value');
+    await page.waitForSelector('.rt-trend-detail .rt-event');
+    // 切换到升温榜再切回热门榜
+    await page.click('[data-topic-sort="rising"]');
+    await page.waitForFunction(()=>document.querySelector('[data-topic-sort="rising"]')?.getAttribute('aria-pressed')==='true');
+    assert.equal(await page.$$eval('.rt-rank',nodes=>nodes.length),1);
+    // 关注话题并切换到关注话题视图，再取消关注
+    await page.click('[data-topic-follow="1"]');
+    await page.waitForSelector('[data-topic-follow="0"]');
+    await page.click('[data-topic-sort="following"]');
+    await page.waitForFunction(()=>document.querySelector('[data-topic-sort="following"]')?.getAttribute('aria-pressed')==='true');
+    assert.equal(await page.$$eval('.rt-rank',nodes=>nodes.length),1);
+    await page.click('[data-topic-follow="0"]');
+    await page.waitForSelector('.radar-empty');
+    await page.click('[data-topic-sort="popular"]');
+    await page.waitForFunction(()=>document.querySelectorAll('.rt-rank').length===1);
+    await page.type('[data-rt-search]','AI 编程');
+    assert.equal(await page.$$eval('.rt-rank:not([hidden])',nodes=>nodes.length),1);
+    await page.click('.rt-relations summary');
+    await page.click('[data-topic-rule=block][data-peer]');
+    await page.waitForFunction(()=>document.querySelectorAll('.rt-rank').length===2);
+    await page.click('.rt-relations summary');
+    await page.select('[data-topic-peer]','ai 编程');
+    await page.click('[data-topic-rule=reset]');
+    await page.waitForFunction(()=>document.querySelectorAll('.rt-rank').length===1);
+    await page.setViewport({width:390,height:844});
+    assert.equal(await page.evaluate(()=>document.querySelector('.rt-layout').scrollWidth<=document.querySelector('.rt-layout').clientWidth+1),true);
+    await page.setViewport({width:1360,height:900});
+    await page.click('.rt-refs summary');
+    await page.click('.rt-refs [data-open-event]');
+    await page.waitForSelector('#radar-event-drawer[open]');
+    await page.keyboard.press('Escape');
+    const job=page.waitForResponse(r=>r.url().endsWith('/ai/auto'));
+    await page.click('[data-research-angle]');
+    assert.ok((await job).ok());
+    const id=page.url().split('/').pop();
+    const batch=await app.api('/api/batches/'+id);
+    assert.match(batch.note,/开发团队讨论成本/);
+    assert.equal(batch.hotspots.length,2);
+  }finally{await browser.close();await app.close();}
 });

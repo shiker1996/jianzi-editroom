@@ -2,7 +2,7 @@ import { applyWorkbenchSchema } from './workbench-schema.mjs';
 import { applyAgentHarnessSchema } from './agent-harness-schema.mjs';
 export { applyWorkbenchSchema };
 
-export const WORKBENCH_SCHEMA_VERSION = 62;
+export const WORKBENCH_SCHEMA_VERSION = 66;
 
 export function runDatabaseMigrations(db, migrateSchema) {
   if (!db || typeof db.exec !== 'function') throw new TypeError('数据库连接无效');
@@ -1225,6 +1225,61 @@ export function runDatabaseMigrations(db, migrateSchema) {
       db.prepare('INSERT INTO schema_migrations(version,applied_at) VALUES(62,?)').run(new Date().toISOString());
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  if (arguments.length < 2 && !db.prepare('SELECT 1 FROM schema_migrations WHERE version=63').get()) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS radar_topic_briefs(
+        digest TEXT PRIMARY KEY, brief_json TEXT NOT NULL, generated_at INTEGER NOT NULL
+      );
+      INSERT INTO schema_migrations(version,applied_at) VALUES(63,datetime('now'));
+      COMMIT;`);
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  if(arguments.length<2&&!db.prepare('SELECT 1 FROM schema_migrations WHERE version=64').get()){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      db.exec(`CREATE TABLE IF NOT EXISTS radar_topic_entities(
+        id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, label TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS radar_topic_members(
+        topic_id TEXT NOT NULL REFERENCES radar_topic_entities(id),event_id TEXT NOT NULL,
+        first_seen INTEGER NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(topic_id,event_id));
+        CREATE TABLE IF NOT EXISTS radar_topic_relations(
+        a TEXT NOT NULL,b TEXT NOT NULL,context TEXT NOT NULL,kind TEXT NOT NULL,
+        confidence REAL NOT NULL,reason TEXT NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(a,b,context));
+        CREATE TABLE IF NOT EXISTS radar_topic_aliases(
+        a TEXT NOT NULL,b TEXT NOT NULL,action TEXT NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(a,b));
+        INSERT INTO schema_migrations(version,applied_at) VALUES(64,datetime('now'));
+        COMMIT;`);
+    }catch(error){db.exec('ROLLBACK');throw error;}
+  }
+  if(arguments.length<2&&!db.prepare('SELECT 1 FROM schema_migrations WHERE version=65').get()){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      db.exec(`CREATE TABLE IF NOT EXISTS radar_topic_snapshots(
+        topic_id TEXT NOT NULL, hour INTEGER NOT NULL, observed INTEGER NOT NULL,
+        events INTEGER NOT NULL, reports INTEGER NOT NULL, sources INTEGER NOT NULL,
+        recent INTEGER NOT NULL, previous INTEGER NOT NULL, score REAL NOT NULL,
+        PRIMARY KEY(topic_id,hour));
+        CREATE INDEX IF NOT EXISTS radar_topic_snapshots_hour ON radar_topic_snapshots(hour);
+        INSERT INTO schema_migrations(version,applied_at) VALUES(65,datetime('now'));
+        COMMIT;`);
+    }catch(error){db.exec('ROLLBACK');throw error;}
+  }
+  if(arguments.length<2&&!db.prepare('SELECT 1 FROM schema_migrations WHERE version=66').get()){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      db.exec(`CREATE TABLE IF NOT EXISTS radar_topic_follows(
+        topic_id TEXT PRIMARY KEY,
+        topic_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        followed_at INTEGER NOT NULL,
+        seen_event_ids TEXT NOT NULL DEFAULT '[]',
+        seen_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS radar_topic_follows_key ON radar_topic_follows(topic_key);
+        INSERT INTO schema_migrations(version,applied_at) VALUES(66,datetime('now'));
+        COMMIT;`);
+    }catch(error){db.exec('ROLLBACK');throw error;}
   }
   const violations = db.prepare('PRAGMA foreign_key_check').all();
   if (violations.length) throw new Error(`数据库迁移后存在 ${violations.length} 项外键完整性错误`);

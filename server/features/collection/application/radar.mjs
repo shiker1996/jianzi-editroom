@@ -19,6 +19,11 @@ import { attachRadarEvidence, enrichRadarEvidence, publicEvidenceSummary, radarE
 import { currentJudgment, judgeRadar } from './radar-judgment.mjs';
 import { radarEvents } from '../../../../public/src/core/radar-events.js';
 import { radarRelevance, highAccountFit } from './radar-relevance.mjs';
+import {topicTrends,saveTopicSnapshots} from './radar-topic-trends.mjs';
+import {confirmedTopicKeys,classifyTopics,resolveTopics,setTopicRule,topicIdForKey} from './radar-topic-relations.mjs';
+import {followedTopicKeys,attachTopicFollows,setTopicFollow,markTopicFollowSeen,listTopicFollows} from './radar-topic-follows.mjs';
+import { topicBrief, prepareBrief } from './radar-topic-brief.mjs';
+import { buildRadarTopicRanking, normalizeRadarTopicKey } from './radar-topic-ranking.mjs';
 
 const minute = 60000;
 const day = 86400000;
@@ -101,6 +106,7 @@ export class Radar {
   busy = new Set();
   analysis = null;
   evaluation = null;
+  briefJobs = new Map();
   topicJobs = new Map();
   constructor(store, collect, batchBusy = () => false, options = {}) {
     this.store = store;
@@ -120,7 +126,10 @@ export class Radar {
     this.accountContext = options.accountContext || (() => getAccountContext({ workspaceRoot: options.root || process.cwd() }));
     this.queue = new RadarInferenceQueue(this.db, { now: this.now, handlers: {
       analyze: async () => this.analyze(),
-      evaluate: async () => this.evaluate(),
+      evaluate: async () => {
+        try{return await this.evaluate();}
+        finally{this.scheduleDailyBriefs();}
+      },
     } });
   }
 
@@ -400,11 +409,20 @@ export class Radar {
 
   _heatHistory(now){
     const bucket=Math.floor(now/heatBucket)*heatBucket;
-    const rows=this.db.prepare('SELECT event_id,score FROM radar_heat WHERE observed<? AND observed>=? ORDER BY event_id,observed DESC')
-      .all(bucket,now-7*day);
-    const history=new Map();
-    for(const row of rows)if(!history.has(row.event_id))history.set(row.event_id,row.score);
-    return history;
+    const since=now-7*day;
+    const lookup=this.db.prepare('SELECT score FROM radar_heat WHERE event_id=? AND observed<? AND observed>=? ORDER BY observed DESC LIMIT 1');
+    // Lazy Map backed by PRIMARY KEY(event_id, observed) seeks: avoids scanning 1M+ rows per request.
+    const cache=new Map();
+    const originalGet=cache.get.bind(cache);
+    cache.get=(eventId)=>{
+      const key=String(eventId);
+      if(cache.has(key))return originalGet(key);
+      const row=lookup.get(key,bucket,since);
+      const score=row?row.score:undefined;
+      cache.set(key,score);
+      return score;
+    };
+    return cache;
   }
 
   snapshotHeat(now=this.now()){
@@ -447,6 +465,13 @@ export class Radar {
   }
 
   _historyIndex(){
+    const stampRow=this.db.prepare(`SELECT
+      (SELECT count(*) FROM batches) AS bc,
+      (SELECT coalesce(max(updated_at),'') FROM batches) AS bu,
+      (SELECT count(*) FROM hotspots) AS hc,
+      (SELECT count(*) FROM hotspot_materials) AS mc`).get();
+    const stamp=`${stampRow.bc}:${stampRow.bu}:${stampRow.hc}:${stampRow.mc}`;
+    if(this._historyIndexCache?.stamp===stamp)return this._historyIndexCache.index;
     const index=new Map();
     const add=(url,batch)=>{
       const canonical=canonicalCollectedUrl(url);
@@ -462,6 +487,7 @@ export class Radar {
       FROM hotspot_materials hm JOIN hotspots h ON h.id=hm.hotspot_id JOIN batches b ON b.id=h.batch_id
       WHERE hm.url IS NOT NULL ORDER BY b.updated_at DESC LIMIT 5000`).all();
     for(const row of materials)add(row.url,row);
+    this._historyIndexCache={stamp,index};
     return index;
   }
 
@@ -533,7 +559,7 @@ export class Radar {
     return titles;
   }
 
-  _followForEvent(event,follows=new Map(this.db.prepare('SELECT * FROM radar_follows').all().map(row=>[row.event_id,row]))){
+  _followForEvent(event,follows=new Map(this.db.prepare('SELECT * FROM radar_follows').all().map(row=>[row.event_id,row])),judgmentGroups=null){
     const key=String(event.id);
     if(follows.has(key))return follows.get(key);
     // A followed singleton can later join a semantic cluster. Match through its
@@ -542,16 +568,41 @@ export class Radar {
       if(!/^\d+$/.test(row.event_id))continue;
       const anchor=Number(row.event_id);
       if(!event.items.some(i=>i.id===anchor))continue;
-      if((currentJudgment(this.db)?.groups||[]).filter(g=>g.ids.includes(anchor)).length!==1)continue;
+      const groups=judgmentGroups||(currentJudgment(this.db)?.groups||[]);
+      if(groups.filter(g=>g.ids.includes(anchor)).length!==1)continue;
       return row;
     }
     return null;
+  }
+
+  _creativeNotesIndex(){
+    const rows=this.db.prepare('SELECT * FROM radar_creative_notes ORDER BY updated_at DESC').all();
+    const byEvent=new Map(),byItem=new Map();
+    for(const row of rows){
+      const list=byEvent.get(row.event_id)||[];
+      list.push(row);
+      byEvent.set(row.event_id,list);
+      let itemIds=[];
+      try{itemIds=JSON.parse(row.item_ids_json||'[]');}catch{}
+      for(const id of itemIds){
+        const num=Number(id);
+        if(!Number.isFinite(num))continue;
+        const bucket=byItem.get(num)||[];
+        bucket.push(row);
+        byItem.set(num,bucket);
+      }
+    }
+    return {rows,byEvent,byItem};
   }
 
   _decorateEvents(events,{now}={}){
     if(!events.length)return events;
     const values=this._values(),topics=this._topics(),calibration=this._calibration();
     const follows=new Map(this.db.prepare('SELECT * FROM radar_follows').all().map(row=>[row.event_id,row]));
+    const feedbacks=new Map(this.db.prepare('SELECT event_id,verdict,reason,updated_at FROM radar_feedback').all().map(row=>[row.event_id,row]));
+    const notesIndex=this._creativeNotesIndex();
+    const hasNumericFollow=[...follows.values()].some(row=>/^\d+$/.test(row.event_id));
+    const judgmentGroups=hasNumericFollow?(currentJudgment(this.db)?.groups||[]):[];
     const explicit=new Map();
     for(const row of this.db.prepare(`SELECT l.event_id,l.batch_id,b.title,b.status,b.stage,b.lifecycle_status,b.updated_at
       FROM radar_event_links l JOIN batches b ON b.id=l.batch_id ORDER BY b.updated_at DESC`).all()){
@@ -562,8 +613,8 @@ export class Radar {
     const history=this._historyIndex();
     const articles=this._articlesByBatch();
     return events.map(event=>{
-      const key=String(event.id),value=values.get(key)||null,feedbackRow=this.db.prepare('SELECT verdict,reason,updated_at FROM radar_feedback WHERE event_id=?').get(key);
-      const followed=this._followForEvent(event,follows);
+      const key=String(event.id),value=values.get(key)||null,feedbackRow=feedbacks.get(key)||null;
+      const followed=this._followForEvent(event,follows,judgmentGroups);
       let seen=new Set();
       if(followed)try{seen=new Set(JSON.parse(followed.seen_ids||'[]'))}catch{}
       const newItems=followed?event.items.filter(item=>!seen.has(item.id)):[];
@@ -579,12 +630,133 @@ export class Radar {
         .sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)));
       const valueStale=!!value&&value.eventDigest!==eventEvidenceDigest(event);
       const adjustment=value&&!valueStale?calibration.adjustment(value.category):0;
-      return {...event,creativeNote:this.creativeNotesForEvent(event).map(row=>row.content).join('\n'),value,valueStale,topics:topics.get(key)||[],feedback:feedbackRow?{verdict:feedbackRow.verdict,reason:feedbackRow.reason,updatedAt:feedbackRow.updated_at}:null,
+      const matchedNotes=[];
+      if(notesIndex.rows.length){
+        const seenNotes=new Set();
+        for(const row of notesIndex.byEvent.get(key)||[]){if(!seenNotes.has(row)){seenNotes.add(row);matchedNotes.push(row);}}
+        for(const item of event.items||[]){
+          for(const row of notesIndex.byItem.get(Number(item.id))||[]){if(!seenNotes.has(row)){seenNotes.add(row);matchedNotes.push(row);}}
+        }
+        if(matchedNotes.length>1)matchedNotes.sort((a,b)=>Number(b.updated_at)-Number(a.updated_at));
+      }
+      return {...event,creativeNote:matchedNotes.map(row=>row.content).join('\n'),value,valueStale,topics:topics.get(key)||[],feedback:feedbackRow?{verdict:feedbackRow.verdict,reason:feedbackRow.reason,updatedAt:feedbackRow.updated_at}:null,
         followed:!!followed,newItems:newItems.map(item=>({id:item.id,title:item.title,url:item.url})),
         newProgress:newItems.length>0,progressKind,progressCount:newItems.length,linkedBatches,authored:linkedBatches.length>0,
         recommendScore:value&&!valueStale?Math.max(0,Math.min(100,value.score+adjustment)):null,
         feedbackAdjustment:adjustment,suggestion:valueStale?'待重评':recommendationFor(event.score,value?.score??NaN)};
     });
+  }
+
+  briefInput(mode,options,label,items){
+    const scope=(options.hours||24)===24
+      ?[mode,options.category||'',options.dimension||'',options.value||'',!!options.allRelevance]:null;
+    return prepareBrief(label,items,this.accountContext(),scope);
+  }
+
+  scheduleDailyBriefs(delay=500){
+    if(!this.queue.started||!this.models?.complete)return;
+    clearTimeout(this.dailyTimer);
+    this.dailyTimer=setTimeout(async()=>{
+      if(this.queueStatus().active||this.batchBusy())return this.scheduleDailyBriefs(5000);
+      try{await this.fillDailyBriefs();}
+      catch(error){console.error('话题补刷失败',error.message);}
+    },delay).unref();
+  }
+
+  snapshotTopics(now=this.now()){
+    const {raw,events}=this.list('events',0,{topicPage:true,hours:24,relationInput:true});
+    const ranking=resolveTopics(this.db,raw,events);
+    topicTrends(this.db,ranking,events,now);
+    saveTopicSnapshots(this.db,ranking.topics,now);
+    this.topicSnapshotHour=Math.floor(now/3600000);
+  }
+
+  async refreshTopicRelations(models=this.models){
+    if(this.relationJob)return this.relationJob;
+    const {raw,events}=this.list('events',0,{topicPage:true,hours:24,relationInput:true});
+    this.relationJob=(async()=>{
+      const stats=await classifyTopics(this.db,this._guarded(models),raw,events,this.now());
+      const ranking=resolveTopics(this.db,raw,events);
+      return {...stats,rawTotal:ranking.rawTotal,total:ranking.total,
+        merged:ranking.topics.filter(t=>t.aliases.length).map(t=>({label:t.label,aliases:t.aliases}))};
+    })();
+    try{return await this.relationJob;}finally{this.relationJob=null;}
+  }
+
+  changeTopicRule(input){
+    const {raw}=this.list('events',0,{topicPage:true,hours:168,relationInput:true,allRelevance:true});
+    setTopicRule(this.db,raw,input,this.now());
+    return {ok:true};
+  }
+
+  _resolveTopicEntry(input){
+    const {raw,events}=this.list('events',0,{topicPage:true,hours:168,relationInput:true,allRelevance:true});
+    const ranking=resolveTopics(this.db,raw,events);
+    const key=normalizeRadarTopicKey(input?.topic??input?.key);
+    const topicId=String(input?.topicId||'').trim();
+    const resolved=ranking.topics.find(t=>(key&&(t.key===key||t.aliases.some(a=>a.key===key)))||(topicId&&t.topicId===topicId));
+    if(resolved)return {topicEntry:resolved,events};
+    const rawMatch=key?raw.topics.find(t=>t.key===key):null;
+    if(rawMatch)return {topicEntry:{...rawMatch,topicId:topicIdForKey(rawMatch.key),aliases:[]},events};
+    const followed=listTopicFollows(this.db).find(row=>(key&&row.key===key)||(topicId&&row.topicId===topicId));
+    if(followed)return {topicEntry:{key:followed.key,label:followed.label,topicId:followed.topicId,aliases:[],eventIds:[]},events};
+    const entity=key?this.db.prepare('SELECT id,key,label FROM radar_topic_entities WHERE key=?').get(key)
+      :topicId?this.db.prepare('SELECT id,key,label FROM radar_topic_entities WHERE id=?').get(topicId):null;
+    if(entity)return {topicEntry:{key:entity.key,label:entity.label,topicId:entity.id,aliases:[],eventIds:[]},events};
+    return {topicEntry:null,events};
+  }
+
+  followTopic(input){
+    const follow=input?.follow!==false;
+    const {topicEntry,events}=this._resolveTopicEntry(input);
+    if(!topicEntry)throw new Error(follow?'话题不存在或已超出分析范围':'尚未关注该话题');
+    return setTopicFollow(this.db,topicEntry,events,follow,this.now());
+  }
+
+  markTopicSeen(input){
+    const {topicEntry,events}=this._resolveTopicEntry(input);
+    if(!topicEntry)throw new Error('尚未关注该话题');
+    return markTopicFollowSeen(this.db,topicEntry,events,this.now());
+  }
+
+  async fillDailyBriefs(){
+    const stats=await this.refreshTopicRelations();
+    this.snapshotTopics();
+    if(stats.warnings.length)console.warn('话题关系',stats.warnings);
+    const options={topicPage:true,hours:24,briefInputs:true};
+    const inputs=this.list('events',0,options);
+    for(const input of inputs){
+      if(!this.queue.started)return;
+      if(this.queueStatus().active||this.batchBusy()){
+        this.scheduleDailyBriefs(5000);
+        return;
+      }
+      try{await this.runBrief(input,this.models);}
+      catch(error){console.error('话题速读未完成',input.data.label,error.message);}
+    }
+  }
+
+  async analyzeTopic(mode, options, models) {
+    const data=this.list(mode,0,{...options,topicPage:true});
+    if(!options.topic || !data.topicRanking.some(t=>t.key===data.activeTopic&&
+      [t.key,...t.aliases.map(a=>a.key)].includes(normalizeRadarTopicKey(options.topic)))) throw new Error('话题已变化，请刷新榜单');
+    if(!data.items.length) throw new Error('当前时间范围内暂无关联事件，无法生成速读');
+    const input=this.briefInput(mode,options,data.topicLabel,data.items);
+    if(input.digest!==options.digest) throw new Error('素材已更新，请刷新话题后重试');
+    return this.runBrief(input,models);
+  }
+
+  async runBrief(input,models){
+    const key=input.dailyKey||input.digest;
+    if(this.briefJobs.has(key)){
+      const running=this.briefJobs.get(key);
+      if(running.digest===input.digest)return running.job;
+      await running.job.catch(()=>{});
+      return this.runBrief(input,models);
+    }
+    const job=topicBrief(this.db,this._guarded(models),input,this.now());
+    this.briefJobs.set(key,{digest:input.digest,job});
+    try{return await job;}finally{this.briefJobs.delete(key);}
   }
 
   list(mode,page=0,options={}){
@@ -631,6 +803,31 @@ export class Radar {
       }
       if(mode==='recommend')events=events.filter(event=>recommendedEvents.includes(event));
       if(mode==='following')events=events.filter(event=>event.followed);
+      if(options.topicPage) events=events.filter(e=>e.time>=at-(options.hours||24)*3600000);
+      const confirmedKeys=new Set([...confirmedTopicKeys(this.db),...followedTopicKeys(this.db)]);
+      const raw=buildRadarTopicRanking(events,{limit:Infinity,confirmedKeys});
+      if(options.relationInput)return {raw,events};
+      const topicRanking=resolveTopics(this.db,raw,events);
+      const followMeta=attachTopicFollows(this.db,topicRanking,raw,events);
+      if(options.briefInputs){
+        const byId=new Map(events.map(event=>[String(event.id),event]));
+        return topicRanking.topics.map(t=>this.briefInput(mode,options,t.label,t.eventIds.map(id=>byId.get(id))));
+      }
+      const topicSort=['popular','rising','following'].includes(options.topicSort)?options.topicSort:'popular';
+      const rising=options.topicPage?topicTrends(this.db,topicRanking,events,at,options.hours||24):[];
+      if(options.topicPage&&topicSort==='rising')topicRanking.topics=rising;
+      else if(options.topicPage&&topicSort==='following'){
+        const missingTrends=followMeta.followingTopics.filter(t=>!t.trend);
+        if(missingTrends.length)topicTrends(this.db,{topics:missingTrends},events,at,options.hours||24);
+        topicRanking.topics=followMeta.followingTopics;
+      }
+      const requestedTopic=normalizeRadarTopicKey(options.topic);
+      const activeTopic=topicRanking.topics.find(topic=>topic.key===requestedTopic||topic.aliases.some(a=>a.key===requestedTopic)) || (options.topicPage?topicRanking.topics[0]:null);
+      if(options.topicPage&&!activeTopic)events=[];
+      if(activeTopic){
+        const ids=new Set(activeTopic.eventIds);
+        events=events.filter(event=>ids.has(String(event.id)));
+      }
       if(mode==='hot')events.sort((a,b)=>b.score-a.score||b.time-a.time);
       else if(mode==='rising')events.sort((a,b)=>b.scoreDelta-a.scoreDelta||b.score-a.score||b.time-a.time);
       else if(mode==='recommend')events.sort((a,b)=>b.recommendScore-a.recommendScore||b.value.score-a.value.score||b.score-a.score||b.time-a.time);
@@ -640,7 +837,17 @@ export class Radar {
       const grouped = mode==='events'&&options.grouped
         ? radarDimensionGroups(events,options.groupBy)
         : null;
-      return {items:events.slice(page*50,page*50+50),more:total>(page+1)*50,total,excludedCount,showAllRelevance,
+      const brief=options.topicPage&&activeTopic&&events.length?this.briefInput(mode,options,activeTopic.label,events):null;
+      return {items:options.topicPage?events:events.slice(page*50,page*50+50),more:!options.topicPage&&total>(page+1)*50,total,excludedCount,showAllRelevance,
+        ...(options.topicPage?{topicSort,risingTotal:rising.length,topicTrend:activeTopic?.trend||null,trendAt:at,
+          activeTopicFollowed:Boolean(activeTopic?.followed),activeTopicNewEventIds:activeTopic?.newEventIds||[]}:{}),
+        followedTopicCount:followMeta.followedTopicCount,followedTopicUpdates:followMeta.followedTopicUpdates,
+        rawTopicTotal:topicRanking.rawTotal,topicLabel:activeTopic?.label||'',
+        ...(brief?{digest:brief.digest,uniqueReports:brief.uniqueReports,sampleSize:brief.data.reports.length,brief:brief.cached(this.db)}:{}),
+        topicRanking:topicRanking.topics.slice(0,options.topicPage?Infinity:6).map(({eventIds,newEventIds,trend,...topic})=>trend?{
+          ...topic,trend:{recent:trend.recent,delta:trend.delta,previous:trend.previous,status:trend.status,
+            score:trend.score,series:trend.bins.map(b=>b.events.length)}
+        }:topic),topicTotal:topicRanking.total,activeTopic:activeTopic?.key||'',
         materials:cardOnly?events.reduce((sum,event)=>sum+(event.items?.length||0),0):rows.length,
         cardOnly,totalCarded:cardOnly?cardedCandidateCount:null,
         judged:result?.judged||0,merged:rawEvents.filter(event=>event.decision).length,analyzed:result?.size||0,
@@ -840,6 +1047,7 @@ export class Radar {
         if(!current?.minutes||current.due>this.now()||!['auto','heat'].includes(current.mode))continue;
         await this.refresh(source.key).catch(()=>{}); // persisted per source
       }
+      if(this.topicSnapshotHour!==Math.floor(this.now()/3600000)&&!this.batchBusy())this.snapshotTopics();
     }finally{this.ticking=false;}
   }
 
@@ -1092,6 +1300,7 @@ export class Radar {
   start(models=this.models){
     if(models)this.models=models;
     this.queue.start();
+    this.scheduleDailyBriefs();
     if(Number(this.db.prepare('SELECT count(*) AS n FROM radar_items').get().n)>0)
       this.queue.enqueue('analyze',{reason:'startup'});
     const poll=()=>this.tick().catch(error=>console.error('雷达调度失败',error.message));
@@ -1100,6 +1309,7 @@ export class Radar {
   }
 
   stop(){
+    clearTimeout(this.dailyTimer);
     this.queue.stop();
   }
 }

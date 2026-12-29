@@ -107,7 +107,22 @@ window.__ModuleLoader__.load({
         radarTabRecommend: 'Recommended',
         radarTabHot: 'Hot',
         radarTabRising: 'Rising',
+        radarTabTopics: 'Topic board',
         radarTabEvents: 'Event panorama',
+        radarTopicPopular: 'Popular',
+        radarTopicRising: 'Warming',
+        radarTopicFollowing: 'Followed',
+        radarHours24: '24h',
+        radarHours72: '3d',
+        radarHours168: '7d',
+        radarTopicEmpty: 'No topics in this window yet. Try switching to 3d / 7d or refreshing.',
+        radarTopicPrepareBrief: 'Prepare topic brief',
+        radarTopicPrepareFollow: 'Prepare follow',
+        radarTopicPrepareUnfollow: 'Prepare unfollow',
+        radarTopicNeedSelection: 'Select a topic first.',
+        radarTopicReady: 'Topic task draft added to the native DSH conversation. Review and press Send.',
+        promptTopicBrief: 'This card comes from the DSH panel Topic Board. Selected topic: "{label}" (key: "{key}", window: {hours}h, sort: {sort}).\n\nLoad jianzi-radar-discovery and jianzi-topic-to-article. Call jianzi_radar_items with topicPage=true, mode="events", hours={hours}, topic="{key}" to inspect the topic trend, merged aliases, and associated events. Summarize the key events and trend status, and ask whether I want to run jianzi_radar_topic_brief (uses the workbench model) or create a creation record from specific events. Do not write or call workbench model tools before my confirmation.',
+        promptTopicFollow: 'This card comes from the DSH panel Topic Board. Call jianzi_radar_topic_follow with topic="{key}" and follow={follow} to {action} the topic "{label}", then report the updated follow status.',
         radarSelected: 'Selected',
         radarCount: 'events',
         radarValue: 'Value',
@@ -228,7 +243,22 @@ window.__ModuleLoader__.load({
         radarTabRecommend: '为我推荐',
         radarTabHot: '热榜',
         radarTabRising: '升温最快',
+        radarTabTopics: '话题榜',
         radarTabEvents: '事件全景',
+        radarTopicPopular: '热门榜',
+        radarTopicRising: '升温榜',
+        radarTopicFollowing: '关注话题',
+        radarHours24: '近24h',
+        radarHours72: '近3天',
+        radarHours168: '近7天',
+        radarTopicEmpty: '当前范围暂无可展示的话题。可切换近3天 / 近7天或稍后刷新。',
+        radarTopicPrepareBrief: '准备话题分析',
+        radarTopicPrepareFollow: '准备关注话题',
+        radarTopicPrepareUnfollow: '准备取消关注',
+        radarTopicNeedSelection: '请先选择一个话题。',
+        radarTopicReady: '已把话题任务草稿放入 DSH 原生会话，检查后按发送即可执行。',
+        promptTopicBrief: '这张卡片来自 DSH 面板的话题榜。已选话题：「{label}」（主键：{key}，窗口：近 {hours} 小时，榜单：{sort}）。\n\n请加载 jianzi-radar-discovery 和 jianzi-topic-to-article，先调用 jianzi_radar_items（topicPage=true, mode="events", hours={hours}, topic="{key}"）查看该话题的升温走势、已合并别名和关联事件。汇总核心事件与走势状态，并询问我是否需要调用 jianzi_radar_topic_brief（使用工作台模型）生成话题速读，或挑选具体事件创建创作记录。未经我确认不要调用工作台模型或创建记录。',
+        promptTopicFollow: '这张卡片来自 DSH 面板的话题榜。请调用 jianzi_radar_topic_follow（topic="{key}", follow={follow}）以{action}话题「{label}」，完成后回报最新关注状态。',
         radarSelected: '已选',
         radarCount: '个事件',
         radarValue: '价值',
@@ -268,6 +298,7 @@ window.__ModuleLoader__.load({
       { id: 'recommend', key: 'radarTabRecommend' },
       { id: 'hot', key: 'radarTabHot' },
       { id: 'rising', key: 'radarTabRising' },
+      { id: 'topics', key: 'radarTabTopics' },
       { id: 'events', key: 'radarTabEvents' },
     ];
 
@@ -491,6 +522,11 @@ window.__ModuleLoader__.load({
       const [startupMessage, setStartupMessage] = React.useState(null);
       const [radarMode, setRadarMode] = React.useState('recommend');
       const [radarItems, setRadarItems] = React.useState([]);
+      const [radarTopics, setRadarTopics] = React.useState([]);
+      const [topicSort, setTopicSort] = React.useState('popular');
+      const [topicHours, setTopicHours] = React.useState(24);
+      const [selectedTopicKey, setSelectedTopicKey] = React.useState('');
+      const [topicCounts, setTopicCounts] = React.useState({ total: 0, rising: 0, following: 0, updates: 0 });
       const [radarSelected, setRadarSelected] = React.useState([]);
       const [radarLoading, setRadarLoading] = React.useState(true);
       const [radarError, setRadarError] = React.useState(false);
@@ -547,15 +583,28 @@ window.__ModuleLoader__.load({
         setRadarLoading(true);
         setRadarError(false);
         setRadarItems([]);
+        setRadarTopics([]);
         setRadarSelected([]);
+        setSelectedTopicKey('');
         setRadarMessage(null);
         void (async () => {
           const [data, queue] = await Promise.all([
-            readJson(`/jianzi/radar/items?mode=${encodeURIComponent(radarMode)}&page=0`),
+            radarMode === 'topics'
+              ? readJson(`/jianzi/radar/items?mode=events&page=0&topicPage=1&topicSort=${encodeURIComponent(topicSort)}&hours=${topicHours}`)
+              : readJson(`/jianzi/radar/items?mode=${encodeURIComponent(radarMode)}&page=0`),
             readJson('/jianzi/radar/queue'),
           ]);
           if (!alive) return;
           setRadarItems(Array.isArray(data?.items) ? data.items : []);
+          const topics = Array.isArray(data?.topicRanking) ? data.topicRanking : [];
+          setRadarTopics(topics);
+          setSelectedTopicKey(topics[0]?.key || '');
+          setTopicCounts({
+            total: Number(data?.topicTotal || 0),
+            rising: Number(data?.risingTotal || 0),
+            following: Number(data?.followedTopicCount || 0),
+            updates: Number(data?.followedTopicUpdates || 0),
+          });
           setRadarError(!data);
           setRadarQueue(queue && typeof queue === 'object' ? queue : null);
           setRadarLoading(false);
@@ -563,7 +612,7 @@ window.__ModuleLoader__.load({
         return () => {
           alive = false;
         };
-      }, [radarMode, radarReload]);
+      }, [radarMode, topicSort, topicHours, radarReload]);
 
       React.useEffect(() => {
         let alive = true;
@@ -621,6 +670,37 @@ window.__ModuleLoader__.load({
           ].join('\n\n');
           await startTask(prompt);
           setRadarMessage({ kind: 'ok', text: tr('radarReady') });
+        } catch (error) {
+          setRadarMessage({ kind: 'error', text: error instanceof Error && error.message ? error.message : tr('radarFailure') });
+        } finally {
+          setRadarPending(false);
+        }
+      };
+
+      const prepareRadarTopic = async (kind) => {
+        if (radarPending) return;
+        const chosen = radarTopics.find((item) => item.key === selectedTopicKey);
+        if (!chosen) {
+          setRadarMessage({ kind: 'error', text: tr('radarTopicNeedSelection') });
+          return;
+        }
+        setRadarPending(true);
+        setRadarMessage(null);
+        try {
+          const follow = !chosen.followed;
+          const body = kind === 'follow'
+            ? tr('promptTopicFollow')
+              .replace('{label}', chosen.label || chosen.key)
+              .replace('{key}', chosen.key)
+              .replace('{follow}', String(follow))
+              .replace('{action}', follow ? (locale === 'en' ? 'follow' : '关注') : (locale === 'en' ? 'unfollow' : '取消关注'))
+            : tr('promptTopicBrief')
+              .replace('{label}', chosen.label || chosen.key)
+              .replace(/\{key\}/g, chosen.key)
+              .replace(/\{hours\}/g, String(topicHours))
+              .replace('{sort}', topicSort);
+          await startTask([body, tr('mcpFailureGuidance'), tr('nextStepContract')].join('\n\n'));
+          setRadarMessage({ kind: 'ok', text: tr('radarTopicReady') });
         } catch (error) {
           setRadarMessage({ kind: 'error', text: error instanceof Error && error.message ? error.message : tr('radarFailure') });
         } finally {
@@ -723,11 +803,82 @@ window.__ModuleLoader__.load({
             },
           }, tr(entry.key))),
         ),
+        radarMode === 'topics' ? h('div', { className: 'jianzi-desk__radar-tabs', role: 'group', 'aria-label': tr('radarTabTopics') },
+          [
+            { id: 'popular', label: `${tr('radarTopicPopular')} · ${topicCounts.total}` },
+            { id: 'rising', label: `${tr('radarTopicRising')} · ${topicCounts.rising}` },
+            { id: 'following', label: `${tr('radarTopicFollowing')} · ${topicCounts.following}${topicCounts.updates ? ` (+${topicCounts.updates})` : ''}` },
+          ].map((entry) => h('button', {
+            key: entry.id,
+            type: 'button',
+            className: `jianzi-desk__radar-tab${topicSort === entry.id ? ' jianzi-desk__radar-tab--active' : ''}`,
+            'aria-pressed': topicSort === entry.id,
+            onClick: () => setTopicSort(entry.id),
+          }, entry.label)),
+          [24, 72, 168].map((hours) => h('button', {
+            key: hours,
+            type: 'button',
+            className: `jianzi-desk__radar-quick${topicHours === hours ? ' jianzi-desk__radar-tab--active' : ''}`,
+            'aria-pressed': topicHours === hours,
+            onClick: () => setTopicHours(hours),
+          }, tr(`radarHours${hours}`))),
+        ) : null,
         radarError ? h('p', { className: 'jianzi-desk__radar-note jianzi-desk__radar-note--error', role: 'alert' }, tr('radarError')) : null,
         !radarError && radarLoading ? h('p', { className: 'jianzi-desk__radar-note' }, tr('radarLoading')) : null,
         !radarError && radarQueueBusy ? h('p', { className: 'jianzi-desk__radar-note' }, tr('radarQueueBusy')) : null,
-        !radarError && !radarLoading && !radarItems.length && !radarQueueBusy ? h('p', { className: 'jianzi-desk__radar-note' }, tr('radarEmpty')) : null,
-        radarItems.length ? h('div', { className: 'jianzi-desk__radar-list', role: 'group', 'aria-label': tr('radarTitle') },
+        !radarError && !radarLoading && radarMode !== 'topics' && !radarItems.length && !radarQueueBusy ? h('p', { className: 'jianzi-desk__radar-note' }, tr('radarEmpty')) : null,
+        !radarError && !radarLoading && radarMode === 'topics' && !radarTopics.length && !radarQueueBusy ? h('p', { className: 'jianzi-desk__radar-note' }, tr('radarTopicEmpty')) : null,
+        radarMode === 'topics' && radarTopics.length ? h('div', { className: 'jianzi-desk__radar-list', role: 'group', 'aria-label': tr('radarTabTopics') },
+          radarTopics.map((topic, index) => {
+            const active = selectedTopicKey === topic.key;
+            const trend = topic.trend || {};
+            const meta = [
+              trend.status,
+              trend.delta > 0 ? `+${trend.delta}` : null,
+              topic.newEventCount > 0 ? `+${topic.newEventCount} 新` : null,
+              topic.aliases?.length ? `已合并 ${topic.aliases.length}` : null,
+            ].filter(Boolean).join(' · ');
+            return h('button', {
+              key: topic.key || String(index),
+              type: 'button',
+              className: `jianzi-desk__radar-row${active ? ' jianzi-desk__radar-row--selected' : ''}`,
+              'aria-pressed': active,
+              onClick: () => { setSelectedTopicKey(topic.key); setRadarMessage(null); },
+            },
+              h('span', { className: 'jianzi-desk__radar-rank' }, String(index + 1).padStart(2, '0')),
+              h('span', { className: 'jianzi-desk__radar-copy' },
+                h('strong', null, `${topic.followed ? '★ ' : ''}${topic.label || topic.key}`),
+                h('small', null, meta || '—'),
+              ),
+              h('span', { className: 'jianzi-desk__radar-score' },
+                h('b', null, `${topic.count ?? 0} ${tr('radarCount')}`),
+                h('small', null, `${tr('radarHeat')} ${topic.heat ?? '—'}`),
+              ),
+              h('span', { className: 'jianzi-desk__radar-check', 'aria-hidden': true }, active ? '✓' : ''),
+            );
+          }),
+        ) : null,
+        radarMode === 'topics' && radarTopics.length ? (() => {
+          const chosen = radarTopics.find((item) => item.key === selectedTopicKey);
+          return h('div', { className: 'jianzi-desk__radar-foot' },
+            h('span', { className: 'jianzi-desk__radar-selected' }, chosen ? `${chosen.label || chosen.key} · ${chosen.count ?? 0} ${tr('radarCount')}` : tr('radarTopicNeedSelection')),
+            h('span', { className: 'jianzi-desk__radar-actions' },
+              h('button', {
+                type: 'button',
+                className: 'jianzi-desk__radar-quick',
+                disabled: radarPending || !chosen,
+                onClick: () => void prepareRadarTopic('follow'),
+              }, chosen?.followed ? tr('radarTopicPrepareUnfollow') : tr('radarTopicPrepareFollow')),
+              h('button', {
+                type: 'button',
+                className: 'jianzi-desk__radar-submit',
+                disabled: radarPending || !chosen,
+                onClick: () => void prepareRadarTopic('brief'),
+              }, radarPending ? tr('radarPreparing') : tr('radarTopicPrepareBrief')),
+            ),
+          );
+        })() : null,
+        radarMode !== 'topics' && radarItems.length ? h('div', { className: 'jianzi-desk__radar-list', role: 'group', 'aria-label': tr('radarTitle') },
           radarItems.map((item, index) => {
             const id = String(item.id ?? '');
             const checked = radarSelected.includes(id);
@@ -753,7 +904,7 @@ window.__ModuleLoader__.load({
             );
           }),
         ) : null,
-        radarItems.length ? h('div', { className: 'jianzi-desk__radar-foot' },
+        radarMode !== 'topics' && radarItems.length ? h('div', { className: 'jianzi-desk__radar-foot' },
           h('span', { className: 'jianzi-desk__radar-selected' }, `${tr('radarSelected')} ${radarSelected.length} / ${radarItems.length} ${tr('radarCount')}`),
           h('span', { className: 'jianzi-desk__radar-actions' },
             [5, 10, 15].map((count) => h('button', {

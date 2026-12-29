@@ -85,7 +85,7 @@ function text(value, max = 120) {
 
 // RSS 摘要可能很长且带图片/音频/HTML 片段。事件卡在缺少已抓正文时只喂摘要，
 // 不能只截前 300 字：关键数字（参数、价格、时间等）常出现在中后段。
-function cleanSummary(value, max = 1400) {
+export function cleanSummary(value, max = 1400) {
   return String(value ?? '')
     .replace(/<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>/gi, ' ')
     .replace(/\b(?:figure|audio|video)\w*\b[^<]{0,1200}?\/\s*(?:figure|audio|video)\w*\b/gi, ' ')

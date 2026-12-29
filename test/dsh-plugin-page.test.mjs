@@ -43,7 +43,11 @@ test("DSH 面板内置热点雷达只读预览，并通过草稿交接创作记�
   const workflow = read("../docs/workflows/dsh-content-workbench.md");
 
   assert.match(host, /path: '\/jianzi\/radar\/items'/);
-  assert.match(host, /\['recommend', 'hot', 'rising', 'events'\]\.includes\(requestedMode\)/);
+  assert.match(host, /\['recommend', 'hot', 'rising', 'events', 'following'\]\.includes\(requestedMode\)/);
+  assert.match(host, /args\.topicPage = true/);
+  assert.match(host, /args\.topicSort = topicSort/);
+  assert.match(host, /args\.hours = hours/);
+  assert.match(host, /args\.topic = topic/);
   assert.match(host, /read\('jianzi_radar_items', args\)/);
   assert.match(host, /path: '\/jianzi\/radar\/queue'/);
   assert.match(host, /read\('jianzi_radar_queue', \{\}\)/);
@@ -53,7 +57,11 @@ test("DSH 面板内置热点雷达只读预览，并通过草稿交接创作记�
   assert.match(client, /radarTabRecommend: '为我推荐'/);
   assert.match(client, /radarTabHot: '热榜'/);
   assert.match(client, /radarTabRising: '升温最快'/);
+  assert.match(client, /radarTabTopics: '话题榜'/);
   assert.match(client, /radarTabEvents: '事件全景'/);
+  assert.match(client, /topicPage=1&topicSort=\$\{encodeURIComponent\(topicSort\)\}&hours=\$\{topicHours\}/);
+  assert.match(client, /jianzi_radar_topic_brief/);
+  assert.match(client, /jianzi_radar_topic_follow/);
   assert.match(client, /readJson\(`\/jianzi\/radar\/items\?mode=\$\{encodeURIComponent\(radarMode\)\}&page=0`\)/);
   assert.match(client, /readJson\('\/jianzi\/radar\/queue'\)/);
   assert.match(client, /const \[radarMode, setRadarMode\] = React\.useState\('recommend'\)/);
@@ -134,7 +142,7 @@ test("DSH 面板可渲染重点信息区域并隐藏选题与执行（服务端�
   const html = renderToStaticMarkup(React.createElement(mainComponent));
   assert.ok(html.includes('class="jianzi-desk__radar"'));
   assert.ok(html.includes("正在读取热点雷达"));
-  for (const tab of ["为我推荐", "热榜", "升温最快", "事件全景"]) {
+  for (const tab of ["为我推荐", "热榜", "升温最快", "话题榜", "事件全景"]) {
     assert.ok(html.includes(tab), `初始面板应渲染雷达口径：${tab}`);
   }
   assert.ok(html.includes("这里只做选择与准备草稿"));

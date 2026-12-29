@@ -48,6 +48,8 @@ test('实际模型用途都映射到对应流程档位，避免静默回退', ()
   assert.equal(stageForPurpose('radar-facts'), 'radar.facts');
   assert.equal(stageForPurpose('radar-relations'), 'radar.relations');
   assert.equal(stageForPurpose('radar-value'), 'radar.value');
+  assert.equal(stageForPurpose('radar-topic-relations'), 'radar.topic-relations');
+  assert.equal(stageForPurpose('radar-topic-brief'), 'radar.topics');
   assert.equal(stageForPurpose('radar-topics'), 'radar.topics');
 });
 

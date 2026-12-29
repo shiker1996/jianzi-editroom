@@ -124,12 +124,40 @@ const numericIds = { type: 'array', items: { type: 'integer', minimum: 1 }, minI
 const dateRangeFields = { from: { type: 'integer', minimum: 1, description: '起始时间，Unix 毫秒时间戳。' }, to: { type: 'integer', minimum: 1, description: '结束时间，Unix 毫秒时间戳。' }, preset: { type: 'string', enum: ['24h','48h','72h','7d'] } };
 
 export const JIANZI_TOOLS = [
-  { name: 'jianzi_radar_items', description: '查询独立于批次的热点雷达素材或事件。分页从 0 开始，more 表示还有下一页。推荐、热榜和升温视图依赖已完成的事件卡与评估。', inputSchema: { type: 'object', properties: {
+  { name: 'jianzi_radar_items', description: '查询独立于批次的热点雷达素材、事件或话题榜。分页从 0 开始，more 表示还有下一页。传 topicPage=true 进入话题榜模式，可按 topicSort（popular/rising/following）与 hours（24/72/168）查看热门、升温与已关注话题及分时走势，并可用 topic 筛选指定话题。推荐、热榜和升温视图依赖已完成的事件卡与评估。', inputSchema: { type: 'object', properties: {
     mode: { type: 'string', enum: ['recommend','hot','rising','events','following','latest','all','basket'] },
     page: { type: 'integer', minimum: 0, maximum: 1000000 }, category: string('可选账号分类。'),
     dimension: { type: 'string', enum: ['who','what','where'] }, value: string('维度值。'),
-    groupBy: { type: 'string', enum: ['who','what','where'] }, grouped: { type: 'boolean' }
+    groupBy: { type: 'string', enum: ['who','what','where'] }, grouped: { type: 'boolean' },
+    allRelevance: { type: 'boolean', description: '包含无关和观察事件的全量列表（仅 hot/rising/events）。' },
+    topicPage: { type: 'boolean', description: '设为 true 返回完整话题榜、升温走势、关注状态与选中话题全部关联事件。' },
+    topicSort: { type: 'string', enum: ['popular','rising','following'], description: '话题榜排序或视图：popular 热门榜、rising 升温榜、following 关注话题。' },
+    hours: { type: 'integer', enum: [24,72,168], description: '话题榜时间窗口（小时）：24、72 或 168。' },
+    topic: string('话题主键或别名，用于筛选事件或查看该话题详情。', { maxLength: 80 })
   } }, readOnlyHint: true },
+  { name: 'jianzi_radar_topic_brief', description: '读取或生成指定话题的 AI 速读（速读、讨论焦点、各方观点、创作切口）。命中缓存直接返回，缺失时调用工作台模型并可能产生费用。需先通过 jianzi_radar_items(topicPage=true) 获取 topic 与 digest。', inputSchema: { type: 'object', properties: {
+    mode: { type: 'string', enum: ['recommend','hot','rising','events','following'] },
+    hours: { type: 'integer', enum: [24,72,168] },
+    topicSort: { type: 'string', enum: ['popular','rising','following'] },
+    category: string('可选账号分类。'),
+    dimension: { type: 'string', enum: ['who','what','where'] }, value: string('维度值。'),
+    allRelevance: { type: 'boolean' },
+    topic: string('话题主键或别名。', { minLength: 1, maxLength: 80 }),
+    digest: string('jianzi_radar_items(topicPage=true) 返回的素材摘要指纹 digest。', { minLength: 1, maxLength: 128 })
+  }, required: ['topic','digest'] }, readOnlyHint: false, openWorldHint: true },
+  { name: 'jianzi_radar_topic_relations_refresh', description: '触发近 24 小时默认事件范围的话题关系判断（同义别名、具体议题、相关话题），可能调用工作台模型并产生费用。', inputSchema: { type: 'object', properties: {} }, readOnlyHint: false, openWorldHint: true },
+  { name: 'jianzi_radar_topic_rule', description: '设置话题合并手动规则：merge（长期别名合并）、block（拆分并禁止合并）、reset（撤销手动规则恢复自动判断）。规则跨时间范围生效。', inputSchema: { type: 'object', properties: {
+    a: string('第一个原始话题键。', { minLength: 1, maxLength: 80 }),
+    b: string('第二个原始话题键。', { minLength: 1, maxLength: 80 }),
+    action: { type: 'string', enum: ['merge','block','reset'] }
+  }, required: ['a','b','action'] }, readOnlyHint: false },
+  { name: 'jianzi_radar_topic_follow', description: '关注或取消关注雷达话题；关注时记录当前事件基线，跨合并/拆分保持有效。', inputSchema: { type: 'object', properties: {
+    topic: string('话题主键、别名或 topicId。', { minLength: 1, maxLength: 80 }),
+    follow: { type: 'boolean' }
+  }, required: ['topic','follow'] }, readOnlyHint: false },
+  { name: 'jianzi_radar_topic_follow_seen', description: '将已关注话题当前关联的新增事件标为已看，清零未读更新计数。', inputSchema: { type: 'object', properties: {
+    topic: string('话题主键、别名或 topicId。', { minLength: 1, maxLength: 80 })
+  }, required: ['topic'] }, readOnlyHint: false },
   { name: 'jianzi_radar_queue', description: '读取雷达自动归组和评估队列状态。', inputSchema: { type: 'object', properties: {} }, readOnlyHint: true },
   { name: 'jianzi_radar_sources', description: '读取雷达来源、模式、角色和最近采集状态。', inputSchema: { type: 'object', properties: {} }, readOnlyHint: true },
   { name: 'jianzi_radar_source_configure', description: '按用户要求调整雷达来源模式、角色或间隔。同时指定 auto 或 heat 模式和间隔 0 可启用自适应，其他值由工作台校验。', inputSchema: { type: 'object', properties: {
@@ -671,10 +699,48 @@ export async function executeJianziTool(client, name, input = {}, context = {}) 
     case 'jianzi_collection_source_test': return client.post(`/api/collection-sources/${encodeURIComponent(String(input.sourceId || ''))}/test`, {});
     case 'jianzi_radar_items': {
       const modes = ['recommend','hot','rising','events','following','latest','all','basket'];
-      const mode = input.mode || 'recommend', page = input.page ?? 0;
+      const mode = input.mode || (input.topicPage ? 'events' : 'recommend'), page = input.page ?? 0;
       if (!modes.includes(mode) || !Number.isSafeInteger(page) || page < 0 || page > 1000000) throw Object.assign(new Error('雷达视图或页码无效'), { code: 'INVALID_ARGUMENT' });
-      return client.get(queryPath('/api/radar/items', { mode, page, category: input.category, dimension: input.dimension, value: input.value, groupBy: input.groupBy, grouped: input.grouped ? 1 : undefined }));
+      if (input.topicPage && !['recommend','hot','rising','events','following'].includes(mode)) throw Object.assign(new Error('话题榜仅支持 recommend、hot、rising、events 或 following 视图'), { code: 'INVALID_ARGUMENT' });
+      if (input.topicSort !== undefined && !['popular','rising','following'].includes(input.topicSort)) throw Object.assign(new Error('topicSort 必须是 popular、rising 或 following'), { code: 'INVALID_ARGUMENT' });
+      if (input.hours !== undefined && ![24,72,168].includes(Number(input.hours))) throw Object.assign(new Error('hours 必须是 24、72 或 168'), { code: 'INVALID_ARGUMENT' });
+      return client.get(queryPath('/api/radar/items', {
+        mode, page, category: input.category, dimension: input.dimension, value: input.value,
+        groupBy: input.groupBy, grouped: input.grouped ? 1 : undefined,
+        allRelevance: input.allRelevance ? 1 : undefined,
+        topicPage: input.topicPage ? 1 : undefined,
+        topicSort: input.topicSort,
+        hours: input.hours,
+        topic: input.topic ? String(input.topic).slice(0, 80) : undefined,
+      }));
     }
+    case 'jianzi_radar_topic_brief': {
+      const mode = input.mode || 'events';
+      if (!['recommend','hot','rising','events','following'].includes(mode)) throw Object.assign(new Error('无效话题范围'), { code: 'INVALID_ARGUMENT' });
+      if (input.topicSort !== undefined && !['popular','rising','following'].includes(input.topicSort)) throw Object.assign(new Error('topicSort 必须是 popular、rising 或 following'), { code: 'INVALID_ARGUMENT' });
+      if (input.hours !== undefined && ![24,72,168].includes(Number(input.hours))) throw Object.assign(new Error('hours 必须是 24、72 或 168'), { code: 'INVALID_ARGUMENT' });
+      const topic = requireText(input.topic, 'topic', 80);
+      const digest = requireText(input.digest, 'digest', 128);
+      return client.post(queryPath('/api/radar/topic-brief', {
+        mode, page: 0, topicPage: 1, hours: input.hours ?? 24, topicSort: input.topicSort,
+        category: input.category, dimension: input.dimension, value: input.value,
+        allRelevance: input.allRelevance ? 1 : undefined, topic,
+      }), { digest });
+    }
+    case 'jianzi_radar_topic_relations_refresh':
+      return client.post('/api/radar/topic-relations', {});
+    case 'jianzi_radar_topic_rule': {
+      const a = requireText(input.a, 'a', 80);
+      const b = requireText(input.b, 'b', 80);
+      if (!['merge','block','reset'].includes(input.action)) throw Object.assign(new Error('action 必须是 merge、block 或 reset'), { code: 'INVALID_ARGUMENT' });
+      return client.post('/api/radar/topic-rule', { a, b, action: input.action });
+    }
+    case 'jianzi_radar_topic_follow': {
+      if (typeof input.follow !== 'boolean') throw Object.assign(new Error('follow 必须是布尔值'), { code: 'INVALID_ARGUMENT' });
+      return client.post('/api/radar/topic-follow', { topic: requireText(input.topic, 'topic', 80), follow: input.follow });
+    }
+    case 'jianzi_radar_topic_follow_seen':
+      return client.post('/api/radar/topic-follow-seen', { topic: requireText(input.topic, 'topic', 80) });
     case 'jianzi_radar_queue': return client.get('/api/radar/queue');
     case 'jianzi_radar_sources': return redactSensitive(await client.get('/api/radar/sources'));
     case 'jianzi_radar_source_configure': {
