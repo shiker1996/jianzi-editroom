@@ -26,6 +26,8 @@ const activities=new Map();
 const queueKinds={analyze:"语义归组与近期事件标签",evaluate:"创作价值评估"};
 let queueNotice="";
 let queueFailedKind="";
+let pendingUpdate="";
+let renderedSnapshot=null;
 let contextOpen=false;
 let currentData=null;
 const dimensionDefs={who:{label:"主体",tagKey:"subjects"},what:{label:"动作",tagKey:"actions"},where:{label:"场合",tagKey:"occasions"}};
@@ -36,7 +38,7 @@ function queueMessage(queue){
   const messages=[];
   if(queue.running){
     const job=queue.running;
-    messages.push(`AI 分析队列正在执行${queueKinds[job.kind]||job.kind}${job.attempts>1?`（第 ${job.attempts} 次尝试）`:""}…完成后会自动刷新。`);
+    messages.push(`AI 分析队列正在执行${queueKinds[job.kind]||job.kind}${job.attempts>1?`（第 ${job.attempts} 次尝试）`:""}…完成后会提示刷新。`);
   }
   if(queue.queued?.length){
     messages.push(`等待处理 ${queue.queued.length} 项：${queue.queued.map(job=>queueKinds[job.kind]||job.kind).join("、")}。`);
@@ -59,6 +61,84 @@ function activityNotice(){
   const messages=activityMessages();
   const retry=queueFailedKind?`<button class="ghost-button" data-queue-retry="${esc(queueFailedKind)}">重新入队${esc(queueKinds[queueFailedKind]||queueFailedKind)}</button>`:"";
   return `<div class="radar-activity" data-radar-activity role="status" aria-live="polite" ${messages.length?"":"hidden"}><span class="radar-activity-dot" aria-hidden="true"></span><span data-activity-copy>${messages.map(esc).join("<br>")}</span>${retry}</div>`;
+}
+
+function updateBannerHtml(){
+  return `<div class="radar-update-banner" data-radar-update-banner role="status" aria-live="polite" ${pendingUpdate?"":"hidden"}><span class="radar-update-dot" aria-hidden="true"></span><span data-update-copy>${esc(pendingUpdate)}</span><button type="button" class="primary-button" data-apply-updates>点击刷新</button></div>`;
+}
+
+function renderUpdateBanner(){
+  const banner=root.querySelector("[data-radar-update-banner]");
+  if(!banner)return;
+  banner.hidden=!pendingUpdate;
+  const copy=banner.querySelector("[data-update-copy]");
+  if(copy)copy.textContent=pendingUpdate;
+}
+
+function syncActivityBanner(){
+  const messages=activityMessages();
+  const retry=queueFailedKind?`<button class="ghost-button" data-queue-retry="${esc(queueFailedKind)}">重新入队${esc(queueKinds[queueFailedKind]||queueFailedKind)}</button>`:"";
+  for(const node of root.querySelectorAll("[data-radar-activity]")){
+    node.hidden=!messages.length;
+    const copy=node.querySelector("[data-activity-copy]");
+    if(copy)copy.innerHTML=messages.map(esc).join("<br>");
+    const existingRetry=node.querySelector("[data-queue-retry]");
+    if(existingRetry)existingRetry.remove();
+    if(retry)node.insertAdjacentHTML("beforeend",retry);
+  }
+}
+
+function radarSnapshot(data){
+  return {
+    total:Number(data?.total??data?.items?.length??0),
+    ids:(data?.items||[]).slice(0,25).map(item=>String(item?.id??"")).join(","),
+    progressCount:Number(data?.progressCount||0),
+    followedTopicUpdates:Number(data?.followedTopicUpdates||0),
+    analyzed:Number(data?.analyzed||0),
+    judged:Number(data?.judged||0),
+    valueCount:Number(data?.valueCount||0),
+    cards:Number(data?.catalog?.cards||0),
+    topicTotal:Number(data?.topicTotal||0),
+    risingTotal:Number(data?.risingTotal||0),
+  };
+}
+
+function pendingUpdateMessage(prev,next){
+  if(!prev||!next)return "";
+  const parts=[];
+  const newEvents=next.total-prev.total;
+  const newProgress=next.progressCount-prev.progressCount;
+  const newTopicUpdates=next.followedTopicUpdates-prev.followedTopicUpdates;
+  if(newEvents>0)parts.push(`有 ${newEvents} 个新事件`);
+  if(newProgress>0)parts.push(`有 ${newProgress} 条关注新进展`);
+  if(newTopicUpdates>0)parts.push(`有 ${newTopicUpdates} 个关注话题更新`);
+  if(parts.length)return `${parts.join(" · ")}，可手动刷新查看`;
+  if(prev.ids!==next.ids||prev.total!==next.total||prev.analyzed!==next.analyzed||prev.judged!==next.judged
+    ||prev.valueCount!==next.valueCount||prev.cards!==next.cards||prev.topicTotal!==next.topicTotal||prev.risingTotal!==next.risingTotal){
+    return "列表已有新进展或最新分析结果，可手动刷新查看";
+  }
+  return "";
+}
+
+function scheduleUpdateCheck(current,queryStr,queueActive){
+  clearTimeout(timer);
+  timer=setTimeout(async()=>{
+    if(current!==version||!root.classList.contains("active"))return;
+    let nextActive=queueActive;
+    try{
+      const fresh=await request(`/api/radar/items?${queryStr}`);
+      if(current!==version||!root.classList.contains("active"))return;
+      queueNotice=queueMessage(fresh.queue);
+      syncActivityBanner();
+      nextActive=Boolean(fresh.queue?.active);
+      const msg=pendingUpdateMessage(renderedSnapshot,radarSnapshot(fresh));
+      if(msg&&msg!==pendingUpdate){
+        pendingUpdate=msg;
+        renderUpdateBanner();
+      }
+    }catch{}
+    if(current===version&&root.classList.contains("active"))scheduleUpdateCheck(current,queryStr,nextActive);
+  },legacy?60000:queueActive?3500:15000);
 }
 
 function setActivity(token,message){
@@ -747,6 +827,8 @@ export default async function renderRadar(externalRoute){
   legacy=!review.length&&!!data.legacy;
   topic=Array.isArray(data.topicRanking)?data.activeTopic||"":"";
   queueNotice=queueMessage(data.queue);
+  pendingUpdate="";
+  renderedSnapshot=radarSnapshot(data);
   currentData=data;
   if(!data.items.length&&page){page--;return renderRadar();}
   const groupedTimeline=mode==="events"&&eventView==="grouped"&&!showAllRelevance&&data.grouped;
@@ -800,6 +882,7 @@ export default async function renderRadar(externalRoute){
       <details class="radar-quick-menu"><summary>选择批量范围</summary><span class="radar-quick-pick-actions">${[5,10,15].map(count=>`<button type="button" class="ghost-button" data-quick-curated="${count}">前 ${count} 个事件</button>`).join("")}</span></details>
     </div>`:""}
     ${activityNotice()}
+    ${updateBannerHtml()}
     ${legacy?'<p class="radar-legacy-note">当前服务仍是旧版本：新推荐、关注和角色评分暂不可用，页面先按单条素材展示。重启或更新后会使用服务端归组。</p>':""}
     ${grouped?`<details class="radar-context-details" ${contextOpen?"open":""}>
       <summary class="radar-context-summary">
@@ -830,13 +913,10 @@ export default async function renderRadar(externalRoute){
         if(current===version)root.querySelector(".rt-detail").innerHTML=topicDetail(data,time,error.message);
       });
     }
+    scheduleUpdateCheck(current,query.toString(),Boolean(data.queue?.active));
     return;
   }
-  timer=setTimeout(()=>{
-    if(root.classList.contains("active")&&!root.contains(document.activeElement)&&!document.querySelector("dialog[open]"))
-      renderRadar().catch(e=>toast(e.message,"error"));
-    else if(root.classList.contains("active"))timer=setTimeout(()=>renderRadar().catch(e=>toast(e.message,"error")),legacy?30000:2000);
-  },legacy?60000:data.queue?.active?1500:3000);
+  scheduleUpdateCheck(current,query.toString(),Boolean(data.queue?.active));
 }
 
 function fillBreaking({title,items,note,eventIds=[],itemIds=[]}){
@@ -1169,15 +1249,10 @@ async function handleRadarClick(e){
     if("relevanceToggle" in d){showAllRelevance=!showAllRelevance;topic="";page=0;if(showAllRelevance)eventView="all";}
     if(d.hotSort){mode=d.hotSort;page=0;history.replaceState(null,"","#radar/"+mode);}
     if(d.pick)await post("pick",{id:Number(d.pick),picked:b.getAttribute("aria-pressed")!=="true"});
-    if("reload" in d&&mode!=="topics"){
-      const refresh=new URLSearchParams({mode,page:String(page)});
-      if(category)refresh.set("category",category);
-      if(topic)refresh.set("topic",topic);
-      await request(`/api/radar/items?${refresh.toString()}`);
-    }
+    if("reload" in d||"applyUpdates" in d){pendingUpdate="";}
     if(d.queueRetry){
       const result=await post(d.queueRetry);
-      toast(result.deduplicated?"任务已在队列中，无需重复提交":"已重新入队，后台会继续处理并自动刷新");
+      toast(result.deduplicated?"任务已在队列中，无需重复提交":"已重新入队，后台会继续处理，完成后会提示刷新");
     }
     if("create" in d)await compose();
     if(d.follow){
