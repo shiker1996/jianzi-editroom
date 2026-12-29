@@ -93,6 +93,13 @@ test('无效选择不会写入或启动任务', async () => {
   const c = client();
   for (const [name, args] of [
     ['jianzi_radar_items', { page: -1 }],
+    ['jianzi_radar_items', { mode: 'latest', topicPage: true }],
+    ['jianzi_radar_items', { mode: 'events', topicPage: true, topicSort: 'unknown' }],
+    ['jianzi_radar_items', { mode: 'events', topicPage: true, hours: 12 }],
+    ['jianzi_radar_topic_brief', { topic: 'AI编程' }],
+    ['jianzi_radar_topic_rule', { a: 'A', b: 'B', action: 'invalid' }],
+    ['jianzi_radar_topic_follow', { topic: 'AI编程' }],
+    ['jianzi_radar_topic_follow_seen', { topic: '' }],
     ['jianzi_radar_curated_create', {}],
     ['jianzi_radar_curated_create', { topicIds: [0] }],
     ['jianzi_daily_generate', { provider: 'model', eventIds: ['e1'] }],
@@ -101,4 +108,51 @@ test('无效选择不会写入或启动任务', async () => {
     ['jianzi_radar_source_configure', { key: 'rss:one', minutes: 0 }],
   ]) await assert.rejects(executeJianziTool(c, name, args, context));
   assert.deepEqual(c.calls, []);
+});
+
+test('话题榜查询、速读、合并规则与关注操作正确映射到工作台接口且已同步 DSH 目录', async () => {
+  for (const name of [
+    'jianzi_radar_topic_brief',
+    'jianzi_radar_topic_relations_refresh',
+    'jianzi_radar_topic_rule',
+    'jianzi_radar_topic_follow',
+    'jianzi_radar_topic_follow_seen',
+  ]) {
+    assert.ok(findJianziTool(name), `${name} 应在 MCP 工具目录中`);
+    assert.ok(bundledTools.some((t) => t.name === name), `${name} 应同步到 DSH 工具目录`);
+  }
+
+  const c = client();
+  await executeJianziTool(c, 'jianzi_radar_items', {
+    topicPage: true, topicSort: 'rising', hours: 72, topic: 'AI编程', allRelevance: true,
+  }, context);
+  const first = new URL(c.calls[0][1], c.baseUrl);
+  assert.equal(first.pathname, '/api/radar/items');
+  assert.equal(first.searchParams.get('mode'), 'events');
+  assert.equal(first.searchParams.get('topicPage'), '1');
+  assert.equal(first.searchParams.get('topicSort'), 'rising');
+  assert.equal(first.searchParams.get('hours'), '72');
+  assert.equal(first.searchParams.get('topic'), 'AI编程');
+  assert.equal(first.searchParams.get('allRelevance'), '1');
+
+  await executeJianziTool(c, 'jianzi_radar_topic_brief', {
+    mode: 'events', hours: 24, topic: 'AI编程', digest: 'abc123',
+  }, context);
+  const briefUrl = new URL(c.calls[1][1], c.baseUrl);
+  assert.equal(c.calls[1][0], 'POST');
+  assert.equal(briefUrl.pathname, '/api/radar/topic-brief');
+  assert.equal(briefUrl.searchParams.get('topic'), 'AI编程');
+  assert.deepEqual(c.calls[1][2], { digest: 'abc123' });
+
+  await executeJianziTool(c, 'jianzi_radar_topic_relations_refresh', {}, context);
+  assert.deepEqual(c.calls[2], ['POST', '/api/radar/topic-relations', {}]);
+
+  await executeJianziTool(c, 'jianzi_radar_topic_rule', { a: 'AI Coding', b: 'AI编程', action: 'merge' }, context);
+  assert.deepEqual(c.calls[3], ['POST', '/api/radar/topic-rule', { a: 'AI Coding', b: 'AI编程', action: 'merge' }]);
+
+  await executeJianziTool(c, 'jianzi_radar_topic_follow', { topic: 'AI编程', follow: true }, context);
+  assert.deepEqual(c.calls[4], ['POST', '/api/radar/topic-follow', { topic: 'AI编程', follow: true }]);
+
+  await executeJianziTool(c, 'jianzi_radar_topic_follow_seen', { topic: 'AI编程' }, context);
+  assert.deepEqual(c.calls[5], ['POST', '/api/radar/topic-follow-seen', { topic: 'AI编程' }]);
 });

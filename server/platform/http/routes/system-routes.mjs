@@ -116,19 +116,38 @@ export async function handleSystemRoutes(context) {
   if (pathname.startsWith('/api/radar/')) {
     const {radar}=context;
     try {
-      if(request.method==='GET' && pathname==='/api/radar/items'){
+      if(request.method==='POST'&&pathname==='/api/radar/topic-relations'){
+        json(response,200,await radar.refreshTopicRelations(models));return true;
+      }
+      if(request.method==='POST'&&pathname==='/api/radar/topic-rule'){
+        json(response,200,radar.changeTopicRule(await body(request)));return true;
+      }
+      if(request.method==='POST'&&pathname==='/api/radar/topic-follow'){
+        json(response,200,radar.followTopic(await body(request)));return true;
+      }
+      if(request.method==='POST'&&pathname==='/api/radar/topic-follow-seen'){
+        json(response,200,radar.markTopicSeen(await body(request)));return true;
+      }
+      const briefRequest=request.method==='POST' && pathname==='/api/radar/topic-brief';
+      if(briefRequest || (request.method==='GET' && pathname==='/api/radar/items')){
         const page=Number(searchParams.get('page'));
         if(!Number.isSafeInteger(page)||page<0||page>1000000) throw new Error('无效页码');
         const mode=searchParams.get('mode')||'latest';
         if(!['hot','rising','events','recommend','following','latest','all','basket'].includes(mode))throw new Error('无效雷达视图');
-        json(response,200,radar.list(mode,page,{
+        const topicPage=briefRequest||searchParams.get('topicPage')==='1';
+        if(topicPage&&!['recommend','hot','rising','events','following'].includes(mode))throw new Error('无效话题范围');
+        const options={
+          topicSort:['popular','rising','following'].includes(searchParams.get('topicSort'))?searchParams.get('topicSort'):'popular',
+          topicPage, hours:[24,72,168].includes(Number(searchParams.get('hours')))?Number(searchParams.get('hours')):topicPage?24:0,
           category:String(searchParams.get('category')||'').slice(0,80),
           dimension:['who','what','where'].includes(String(searchParams.get('dimension')||''))?String(searchParams.get('dimension')):'',
           value:String(searchParams.get('value')||'').slice(0,120),
           groupBy:['who','what','where'].includes(String(searchParams.get('groupBy')||''))?String(searchParams.get('groupBy')):'who',
           grouped:searchParams.get('grouped')==='1',
           allRelevance:searchParams.get('allRelevance')==='1',
-        }));
+          topic:String(searchParams.get('topic')||'').slice(0,80),
+        };
+        json(response,200,briefRequest?await radar.analyzeTopic(mode,{...options,digest:(await body(request)).digest},models):radar.list(mode,page,options));
       } else if(request.method==='GET' && pathname==='/api/radar/sources'){
         json(response,200,{sources:radar.status()});
       } else if(request.method==='GET' && pathname==='/api/radar/queue'){

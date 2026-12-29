@@ -289,6 +289,13 @@ function radarCatalogTagsJson(payload) {
 }
 
 function jsonForRequest(payload, visualState) {
+  if(JSON.stringify(payload.messages).includes('逐对判断，严格返回 JSON')){
+    return {pairs:parseEmbeddedJson(userContent(payload)).pairs.map(({i})=>({i,kind:'alias',confidence:0.99,reason:'双语别名'}))};
+  }
+  if(JSON.stringify(payload.messages).includes('你是公众号研究编辑')){
+    const row={title:'编程成本观察',text:'开发团队讨论成本',ids:[1,2]};
+    return {summary:row,focus:[row],voices:[row],angles:[row]};
+  }
   const text = JSON.stringify(payload.messages || []);
   if (/当前 Agent 阶段：单一 AI 视觉生成/.test(text)) return aiVisualAgentJson(payload, visualState);
   if (/为热点雷达的“事件组”生成统一事件标签/.test(text)) return radarCatalogTagsJson(payload);

@@ -54,7 +54,8 @@
 
 面板在状态卡下方、阶段卡片上方内置「热点雷达」只读预览，直接读取见字工作台当前数据：
 
-- 四个口径：为我推荐 / 热榜 / 升温最快 / 事件全景（`GET /jianzi/radar/items?mode=recommend|hot|rising|events&page=0`，Host 路由转调 `jianzi_radar_items`）。
+- 五个口径：为我推荐 / 热榜 / 升温最快 / 话题榜 / 事件全景（`GET /jianzi/radar/items?mode=recommend|hot|rising|events&page=0`，话题榜附带 `topicPage=1&topicSort=popular|rising|following&hours=24|72|168`，Host 路由转调 `jianzi_radar_items`）。
+- 话题榜支持在面板内只读切换「热门榜 / 升温榜 / 关注话题」与「近 24h / 近 3 天 / 近 7 天」，展示升温状态、新增事件与已合并别名计数；选中话题后可点击「准备话题分析」或「准备关注话题 / 准备取消关注」，把任务草稿放入 DSH 原生会话，发送后由 Agent 调用 `jianzi_radar_items`、`jianzi_radar_topic_brief` 或 `jianzi_radar_topic_follow`。
 - 每条展示事件卡结论（无卡时素材标题）、分类 / 素材数 / 主体、创作价值与热度；列表滚动展示当前页最多 50 个事件。
 - 可勾选事件，或用「选前 5 / 选前 10 / 选前 15」按当前榜单顺序快捷选择；「用所选事件准备创作记录」只把任务草稿写入 DSH 原生会话，发送后由 Agent 调用 `jianzi_radar_curated_create` 创建创作记录，面板本身不写数据。
 - AI 分析队列运行时通过 `GET /jianzi/radar/queue`（`jianzi_radar_queue`）显示提示；读取失败可刷新，或到见字工作台雷达页查看。
@@ -75,7 +76,7 @@
 面板不能调用 MCP 工具（那些注册在 Host 的模型工具表里）。读取能力由 Host 插件用同一套实现提供：
 
 - `GET /jianzi/status` → `jianzi_doctor`（工作台连通、RSSHub、GitHub 状态）
-- `GET /jianzi/radar/items?mode=...&page=0` → `jianzi_radar_items`（面板热点雷达只读预览）
+- `GET /jianzi/radar/items?mode=...&page=0[&topicPage=1&topicSort=popular|rising|following&hours=24|72|168&topic=...]` → `jianzi_radar_items`（面板热点雷达与话题榜只读预览）
 - 以下为保留的只读兼容路由，当前面板不再加载：`GET /jianzi/batches?limit=8` → `jianzi_batches_list`
 - `GET /jianzi/radar/queue` → `jianzi_radar_queue`（面板雷达分析队列提示）
 - `GET /jianzi/candidates?batch=<id>&track=article` → `jianzi_batch_candidates`（缺 batch 返回 400；`track=social_cards` 读取图文候选，`track=micro_post` 读取贴文候选）
