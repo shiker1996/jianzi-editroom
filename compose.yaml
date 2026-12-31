@@ -1,0 +1,35 @@
+services:
+  jianzi:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      WORKBENCH_PUBLIC_ORIGIN: ${WORKBENCH_PUBLIC_ORIGIN:-http://localhost:8080}
+      WORKBENCH_PASSWORD_FILE: /run/secrets/workbench_password
+      WORKBENCH_RSSHUB_URL: http://rsshub:1200
+    depends_on:
+      - rsshub
+    secrets:
+      - workbench_password
+    volumes:
+      - workspace:/workspace
+    init: true
+    restart: unless-stopped
+  rsshub:
+    image: diygod/rsshub:latest
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:1200/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    environment:
+      NODE_ENV: production
+      CACHE_TYPE: memory
+secrets:
+  workbench_password:
+    file: ./secrets/workbench_password
+volumes:
+  workspace:
