@@ -130,6 +130,7 @@ export async function ensureStarted(config, onProgress) {
   config = normalizeRssHubLifecycleConfig(config);
   const initialProbe = await probe(config.baseUrl);
   if (initialProbe.ok) return false;
+  if (config.external) throw new Error(`RSSHub 外部服务不可用，请检查 ${config.baseUrl}`);
   onProgress('RSSHub 未运行，正在启动本地服务');
   const port=String(new URL(config.baseUrl).port||1200);
   const startArgs = ['-RsshubDir',config.rootDir,'-PidFile',config.pidFile,'-Port',port,'-StartupTimeoutSeconds',String(Math.ceil(config.startupTimeoutMs/1000))];
@@ -143,6 +144,7 @@ export async function ensureStarted(config, onProgress) {
 }
 
 export async function stopRssHub(config) {
+  if (config.external) throw new Error('外部 RSSHub 服务由部署环境管理');
   config = normalizeRssHubLifecycleConfig(config);
   const port = String(new URL(config.baseUrl).port || 1200);
   return runPowerShell(config.stopScript, ['-PidFile', config.pidFile, '-Port', port], 30000);

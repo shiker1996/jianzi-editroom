@@ -179,6 +179,12 @@ export function loadConfig(root = process.cwd(), options = {}) {
     ? JSON.parse(fs.readFileSync(localPath, 'utf8'))
     : {};
   const config=merge(defaults, local);
+  if (process.env.WORKBENCH_RSSHUB_URL) {
+    const url = new URL(process.env.WORKBENCH_RSSHUB_URL);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('RSSHub 服务地址无效');
+    config.rsshub.baseUrl = url.origin;
+    config.rsshub.external = true;
+  }
   const requestedWorkspaceRoot = options.workspaceRoot || process.env.WORKBENCH_WORKSPACE_ROOT || config.workspaceRoot;
   if(requestedWorkspaceRoot)config.workspaceRoot=path.isAbsolute(requestedWorkspaceRoot)
     ?path.resolve(requestedWorkspaceRoot)
