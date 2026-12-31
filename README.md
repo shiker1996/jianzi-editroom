@@ -101,4 +101,4 @@ Windows 桌面版无需单独安装 Node.js。首次使用先接入一个 RSS/At
 
 ## Server 部署
 
-单用户 Docker 和 Linux 部署、备份迁移说明见 [Server 部署指南](docs/server-deployment.md)。
+单用户 Docker 和 Linux 部署、备份迁移说明见 [Server 部署指南](docs/server-deployment.md)。NAS 用户可参考 [NAS 部署指南](docs/nas-deployment.md)。

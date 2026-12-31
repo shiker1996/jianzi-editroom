@@ -1,5 +1,7 @@
 # 单用户 Server 部署
 
+NAS 用户可参考 [NAS 部署指南](nas-deployment.md)。
+
 ## Docker
 
 在仓库根目录创建 secrets/workbench_password，写入至少 12 字符的随机密码。该目录已加入 Git 忽略规则。限制密码文件的本机读取权限。
