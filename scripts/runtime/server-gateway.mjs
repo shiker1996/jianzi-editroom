@@ -13,8 +13,13 @@ const password = process.env.WORKBENCH_PASSWORD_FILE
   ? readFileSync(process.env.WORKBENCH_PASSWORD_FILE, 'utf8').trimEnd()
   : process.env.WORKBENCH_PASSWORD || '';
 if (password.length < 12) throw new Error('Server password must contain at least 12 characters');
-const digest = value => crypto.createHash('sha256').update(value).digest();
-const expected = digest(password);
+const salt = crypto.randomBytes(32);
+const scryptOptions = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+const expected = crypto.scryptSync(password, salt, 32, scryptOptions);
+const derivePassword = value => new Promise((resolve, reject) => {
+  crypto.scrypt(value, salt, 32, scryptOptions, (error, key) => error ? reject(error) : resolve(key));
+});
+let verifying = false;
 const sessions = new Map();
 const ttl = 12 * 60 * 60 * 1000;
 const secure = origin.protocol === 'https:' ? '; Secure' : '';
@@ -45,7 +50,12 @@ const gateway = http.createServer(async (req, res) => {
         body += chunk;
         if (body.length > 4096) return end(413, 'Too large');
       }
-      if (!crypto.timingSafeEqual(digest(new URLSearchParams(body).get('password') || ''), expected)) {
+      if (verifying) return end(429, '请稍后重试');
+      verifying = true;
+      let actual;
+      try { actual = await derivePassword(new URLSearchParams(body).get('password') || ''); }
+      finally { verifying = false; }
+      if (!crypto.timingSafeEqual(actual, expected)) {
         failures++; return end(401, '密码错误，请返回重试');
       }
       for (const [key, expiry] of sessions) if (expiry <= Date.now()) sessions.delete(key);
