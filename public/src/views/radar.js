@@ -126,7 +126,7 @@ function scheduleUpdateCheck(current,queryStr,queueActive){
     if(current!==version||!root.classList.contains("active"))return;
     let nextActive=queueActive;
     try{
-      const fresh=await request(`/api/radar/items?${queryStr}`);
+      const fresh=await request(`/api/radar/items?${queryStr}${queryStr?"&":""}summaryOnly=1`);
       if(current!==version||!root.classList.contains("active"))return;
       queueNotice=queueMessage(fresh.queue);
       syncActivityBanner();
