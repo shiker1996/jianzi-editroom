@@ -354,7 +354,7 @@ test('推荐/热榜/关注事件同时在标签与事件卡共享范围内优先
   assert.deepEqual({ ...version }, { canonical_id: 'priority-hot', revision: 1, change_kind: 'created' });
 });
 
-test('共享目标选择：优先事件先占位，再按时间补齐，且超出范围的旧行被清理', async (t) => {
+test('共享目标选择：优先事件先占位，再按时间补齐；7天内已生成行保留，超过7天窗口才清理', async (t) => {
   const { store } = setup(t);
   const calls = [], models = catalogModels({ calls });
   const now = Date.now();
@@ -365,8 +365,13 @@ test('共享目标选择：优先事件先占位，再按时间补齐，且超�
   await refreshRadarCatalog({ db: store.db, models, modelConfig: models.config, events, accountContext: account, store, root: process.cwd(), now, tagLimit: 2, cardLimit: 2, priorityEventIds: ['old-priority'] });
   assert.deepEqual(store.db.prepare('SELECT event_id FROM radar_event_tags ORDER BY event_id').all().map((row) => row.event_id), ['new-1', 'old-priority']);
   assert.deepEqual(store.db.prepare('SELECT event_id FROM radar_event_cards ORDER BY event_id').all().map((row) => row.event_id), ['new-1', 'old-priority']);
-  // 下一轮目标换成两个新事件后，旧行应被清理，标签与卡仍保持同一集合。
+  // 下一轮目标换成两个新事件后，仍在 7 天窗口内的 old-priority 应保留已生成的标签与事件卡，不因配额轮换丢失历史话题现场。
   await refreshRadarCatalog({ db: store.db, models, modelConfig: models.config, events, accountContext: account, store, root: process.cwd(), now: now + 1000, tagLimit: 2, cardLimit: 2 });
+  assert.deepEqual(store.db.prepare('SELECT event_id FROM radar_event_tags ORDER BY event_id').all().map((row) => row.event_id), ['new-1', 'new-2', 'old-priority']);
+  assert.deepEqual(store.db.prepare('SELECT event_id FROM radar_event_cards ORDER BY event_id').all().map((row) => row.event_id), ['new-1', 'new-2', 'old-priority']);
+  // 超过 7 天（168h）保留窗口后，旧行应被清理，标签与卡仍保持同一集合。
+  const expiredEvents = [event('new-1', now + 8 * 86400000), event('new-2', now + 8 * 86400000 - 1000), event('old-priority', now - 9_000_000)];
+  await refreshRadarCatalog({ db: store.db, models, modelConfig: models.config, events: expiredEvents, accountContext: account, store, root: process.cwd(), now: now + 8 * 86400000, tagLimit: 2, cardLimit: 2 });
   const tagIds = store.db.prepare('SELECT event_id FROM radar_event_tags ORDER BY event_id').all().map((row) => row.event_id);
   const cardIds = store.db.prepare('SELECT event_id FROM radar_event_cards ORDER BY event_id').all().map((row) => row.event_id);
   assert.deepEqual(tagIds, ['new-1', 'new-2']);
