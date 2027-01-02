@@ -114,6 +114,9 @@ export class Radar {
     this.db = store.db;
     initDetails(this.db);
     backfillRadarItemIdentities(this.db);
+    try { this.db.exec('CREATE INDEX IF NOT EXISTS radar_items_picked ON radar_items(id) WHERE picked=1'); } catch {}
+    this._snapshotCache = null;
+    this._topicTrendCache = null;
     this.config = options.config || {};
     this.detailFetcher = options.detailFetcher || fetchUrlContent;
     this.repositoryInspector = options.repositoryInspector;
@@ -451,14 +454,34 @@ export class Radar {
     return {rows:rows.filter(r=>ids.has(r.id)),result,events:active};
   }
 
+  _dbStamp(){
+    this._totalChangesStmt ??= this.db.prepare('SELECT total_changes() AS c');
+    this._dataVersionStmt ??= this.db.prepare('PRAGMA data_version');
+    return `${this._totalChangesStmt.get().c}:${this._dataVersionStmt.get().data_version}`;
+  }
+
+  _decoratedCatalogSnapshot(now){
+    const canCache=this._allEvents===Radar.prototype._allEvents&&this._decorateEvents===Radar.prototype._decorateEvents;
+    const stamp=this._dbStamp();
+    const cached=canCache?this._snapshotCache:null;
+    if(cached&&cached.stamp===stamp&&Math.abs(now-cached.at)<15000)return cached;
+    const {rows,result,events:rawEvents}=this._allEvents(now,168);
+    const attached=attachRadarCatalog(this.db,this._decorateEvents(rawEvents,{now}));
+    const entry={stamp,at:now,canCache,rows,result,rawEvents,events:attached.events};
+    if(canCache){
+      this._snapshotCache=entry;
+      this._topicTrendCache=null;
+    }
+    return entry;
+  }
+
   // 热点雷达中指定时间范围内的可用事件（按事件时间 = 最近一条素材的发布时间/发现时间）。
   // 早报只消费已经生成事件卡的事件，事实边界和来源都以事件卡为准。
   eventsForRange(from, to, { now = this.now() } = {}) {
     const start = Number(from), end = Number(to);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) return [];
-    const { events: raw } = this._allEvents(now);
-    const attached = attachRadarCatalog(this.db, this._decorateEvents(raw, { now }));
-    return attached.events
+    const snapshot = this._decoratedCatalogSnapshot(now);
+    return snapshot.events
       .filter((event) => event.eventCardStatus === 'ready' && event.eventCard?.conclusion
         && Number(event.time) >= start && Number(event.time) <= end)
       .sort((a, b) => Number(b.score || 0) - Number(a.score || 0) || Number(b.time) - Number(a.time));
@@ -503,8 +526,14 @@ export class Radar {
     return map;
   }
 
-  _values(){
-    return new Map(this.db.prepare('SELECT * FROM radar_value').all().map(row=>[row.event_id,{
+  _values(eventIds=null){
+    const rows=Array.isArray(eventIds)
+      ?(eventIds.length
+        ?this.db.prepare('SELECT * FROM radar_value WHERE event_id IN (SELECT value FROM json_each(?))')
+          .all(JSON.stringify([...new Set(eventIds.map(String))]))
+        :[])
+      :this.db.prepare('SELECT * FROM radar_value').all();
+    return new Map(rows.map(row=>[row.event_id,{
       score:Number(row.score),dimensions:JSON.parse(row.dimensions_json||'{}'),category:row.category,
       format:row.format,reason:row.reason,evaluatedAt:Number(row.evaluated_at),eventDigest:row.event_digest||'',
     }]));
@@ -597,7 +626,7 @@ export class Radar {
 
   _decorateEvents(events,{now}={}){
     if(!events.length)return events;
-    const values=this._values(),topics=this._topics(),calibration=this._calibration();
+    const values=this._values(events.map(event=>String(event.id))),topics=this._topics(),calibration=this._calibration();
     const follows=new Map(this.db.prepare('SELECT * FROM radar_follows').all().map(row=>[row.event_id,row]));
     const feedbacks=new Map(this.db.prepare('SELECT event_id,verdict,reason,updated_at FROM radar_feedback').all().map(row=>[row.event_id,row]));
     const notesIndex=this._creativeNotesIndex();
@@ -762,9 +791,17 @@ export class Radar {
   list(mode,page=0,options={}){
     const at=this.now(),count=this.db.prepare('SELECT count(*) AS n FROM radar_items WHERE picked=1').get().n;
     if(GROUPED.has(mode)){
-      const {rows,result,events:rawEvents}=this._allEvents(at,mode==='hot'||mode==='rising'?72:168);
-      const attached=attachRadarCatalog(this.db,this._decorateEvents(rawEvents,{now:at}));
-      let events=attached.events;
+      const snapshot=this._decoratedCatalogSnapshot(at);
+      const windowHours=mode==='hot'||mode==='rising'?72:168;
+      const windowCutoff=at-windowHours*3600000;
+      const rawEvents=windowHours===168?snapshot.rawEvents:snapshot.rawEvents.filter(e=>e.time>=windowCutoff);
+      const attachedEvents=windowHours===168?snapshot.events:snapshot.events.filter(e=>e.time>=windowCutoff);
+      const rows=windowHours===168?snapshot.rows:(()=>{
+        const ids=new Set(rawEvents.flatMap(e=>e.items.map(i=>i.id)));
+        return snapshot.rows.filter(r=>ids.has(r.id));
+      })();
+      const result=snapshot.result;
+      let events=attachedEvents;
       const hasReadyCards=Boolean(this.db.prepare("SELECT 1 FROM radar_event_cards WHERE status='ready' LIMIT 1").get());
       const showAllRelevance=options.allRelevance===true&&['hot','rising','events'].includes(mode);
       const cardOnly=['recommend','hot','rising','events'].includes(mode)&&hasReadyCards&&!showAllRelevance;
@@ -805,26 +842,51 @@ export class Radar {
       if(mode==='following')events=events.filter(event=>event.followed);
       if(options.topicPage) events=events.filter(e=>e.time>=at-(options.hours||24)*3600000);
       const confirmedKeys=new Set([...confirmedTopicKeys(this.db),...followedTopicKeys(this.db)]);
-      const raw=buildRadarTopicRanking(events,{limit:Infinity,confirmedKeys});
-      if(options.relationInput)return {raw,events};
-      const topicRanking=resolveTopics(this.db,raw,events);
-      const followMeta=attachTopicFollows(this.db,topicRanking,raw,events);
-      if(options.briefInputs){
-        const byId=new Map(events.map(event=>[String(event.id),event]));
-        return topicRanking.topics.map(t=>this.briefInput(mode,options,t.label,t.eventIds.map(id=>byId.get(id))));
-      }
       const topicSort=['popular','rising','following'].includes(options.topicSort)?options.topicSort:'popular';
       // Archives contain the default topic membership, not historical category or account filters.
       const includeHistory=mode==='events'&&!options.category&&!options.dimension&&!options.allRelevance;
-      const rising=options.topicPage?topicTrends(this.db,topicRanking,events,at,options.hours||24,includeHistory):[];
-      if(options.topicPage&&topicSort==='rising')topicRanking.topics=rising;
-      else if(options.topicPage&&topicSort==='following'){
-        const missingTrends=followMeta.followingTopics.filter(t=>!t.trend);
-        if(missingTrends.length)topicTrends(this.db,{topics:missingTrends},events,at,options.hours||24,includeHistory);
-        topicRanking.topics=followMeta.followingTopics;
+      const trendCacheKey=snapshot.canCache&&options.topicPage&&!options.relationInput&&!options.briefInputs
+        ?[snapshot.stamp,snapshot.at,mode,options.hours||24,options.category||'',options.dimension||'',options.value||'',options.allRelevance?1:0,categoryNames.join('|')].join('\0')
+        :null;
+      let topicRanking,followMeta,rising,popularTopics,followingTopics;
+      const cachedTrend=trendCacheKey?this._topicTrendCache?.get(trendCacheKey):null;
+      if(cachedTrend){
+        ({topicRanking,followMeta,rising,popularTopics,followingTopics}=cachedTrend);
+      }else{
+        const raw=buildRadarTopicRanking(events,{limit:Infinity,confirmedKeys});
+        if(options.relationInput)return {raw,events};
+        const beforeResolve=snapshot.canCache?this._dbStamp():null;
+        topicRanking=resolveTopics(this.db,raw,events);
+        if(snapshot.canCache){
+          const afterResolve=this._dbStamp();
+          if(afterResolve!==beforeResolve&&this._snapshotCache===snapshot){
+            snapshot.stamp=afterResolve;
+          }
+        }
+        followMeta=attachTopicFollows(this.db,topicRanking,raw,events);
+        if(options.briefInputs){
+          const byId=new Map(events.map(event=>[String(event.id),event]));
+          return topicRanking.topics.map(t=>this.briefInput(mode,options,t.label,t.eventIds.map(id=>byId.get(id))));
+        }
+        rising=options.topicPage?topicTrends(this.db,topicRanking,events,at,options.hours||24,includeHistory):[];
+        popularTopics=topicRanking.topics;
+        followingTopics=followMeta.followingTopics;
+        if(options.topicPage&&followingTopics.length){
+          const missingTrends=followingTopics.filter(t=>!t.trend);
+          if(missingTrends.length)topicTrends(this.db,{topics:missingTrends},events,at,options.hours||24,includeHistory);
+        }
+        if(trendCacheKey){
+          const finalKey=[snapshot.stamp,snapshot.at,mode,options.hours||24,options.category||'',options.dimension||'',options.value||'',options.allRelevance?1:0,categoryNames.join('|')].join('\0');
+          this._topicTrendCache ??= new Map();
+          if(this._topicTrendCache.size>=8)this._topicTrendCache.clear();
+          this._topicTrendCache.set(finalKey,{topicRanking,followMeta,rising,popularTopics,followingTopics});
+        }
       }
+      const rankedTopics=options.topicPage&&topicSort==='rising'?rising
+        :options.topicPage&&topicSort==='following'?followingTopics
+        :popularTopics;
       const requestedTopic=normalizeRadarTopicKey(options.topic);
-      const activeTopic=topicRanking.topics.find(topic=>topic.key===requestedTopic||topic.aliases.some(a=>a.key===requestedTopic)) || (options.topicPage?topicRanking.topics[0]:null);
+      const activeTopic=rankedTopics.find(topic=>topic.key===requestedTopic||topic.aliases.some(a=>a.key===requestedTopic)) || (options.topicPage?rankedTopics[0]:null);
       if(options.topicPage&&!activeTopic)events=[];
       if(activeTopic){
         const ids=new Set(activeTopic.eventIds);
@@ -836,6 +898,23 @@ export class Radar {
       else if(mode==='following')events.sort((a,b)=>Number(b.newProgress)-Number(a.newProgress)||b.time-a.time);
       else events.sort((a,b)=>Number(!!b.decision)-Number(!!a.decision)||b.time-a.time);
       const total=events.length;
+      if(options.summaryOnly){
+        const pageItems=options.topicPage?events:events.slice(page*50,page*50+50);
+        return {
+          summaryOnly:true,
+          total,
+          items:pageItems.slice(0,25).map(event=>({id:event.id})),
+          progressCount,
+          followedTopicUpdates:followMeta.followedTopicUpdates,
+          analyzed:result?.size||0,
+          judged:result?.judged||0,
+          valueCount,
+          catalog:{cards:attachedEvents.filter(event=>event.eventCardStatus==='ready').length},
+          topicTotal:topicRanking.total,
+          ...(options.topicPage?{risingTotal:rising.length}:{}),
+          queue:this.queueStatus(),
+        };
+      }
       const grouped = mode==='events'&&options.grouped
         ? radarDimensionGroups(events,options.groupBy)
         : null;
@@ -846,7 +925,7 @@ export class Radar {
         followedTopicCount:followMeta.followedTopicCount,followedTopicUpdates:followMeta.followedTopicUpdates,
         rawTopicTotal:topicRanking.rawTotal,topicLabel:activeTopic?.label||'',
         ...(brief?{digest:brief.digest,uniqueReports:brief.uniqueReports,sampleSize:brief.data.reports.length,brief:brief.cached(this.db)}:{}),
-        topicRanking:topicRanking.topics.slice(0,options.topicPage?Infinity:6).map(({eventIds,newEventIds,trend,...topic})=>trend?{
+        topicRanking:rankedTopics.slice(0,options.topicPage?Infinity:6).map(({eventIds,newEventIds,trend,...topic})=>trend?{
           ...topic,trend:{recent:trend.recent,delta:trend.delta,previous:trend.previous,status:trend.status,
             score:trend.score,series:trend.bins.map(b=>b.events.length)}
         }:topic),topicTotal:topicRanking.total,activeTopic:activeTopic?.key||'',
@@ -857,25 +936,40 @@ export class Radar {
         categories:shownCategories,categoryFacets:shownFacets,recommendedCount:recommendedEvents.length,recommendMinScore:RADAR_RECOMMEND_MIN_SCORE,dimensions,
         activeDimension:options.dimension||'',activeValue:options.value||'',
         catalog:{tagLimit:RADAR_CATALOG_TAG_LIMIT,cardLimit:RADAR_CATALOG_CARD_LIMIT,
-          tagged:attached.events.filter(event=>event.tagStatus==='ready').length,
-          cards:attached.events.filter(event=>event.eventCardStatus==='ready').length,
-          tagFailed:attached.events.filter(event=>event.tagStatus==='failed').length,
-          cardFailed:attached.events.filter(event=>event.eventCardStatus==='failed').length},
+          tagged:attachedEvents.filter(event=>event.tagStatus==='ready').length,
+          cards:attachedEvents.filter(event=>event.eventCardStatus==='ready').length,
+          tagFailed:attachedEvents.filter(event=>event.tagStatus==='failed').length,
+          cardFailed:attachedEvents.filter(event=>event.eventCardStatus==='failed').length},
         ...(grouped?{grouped}:{}),
         ai:{usage:this.usage.usage(at)},queue:this.queueStatus()};
     }
     const where=mode==='basket'?'picked=1':mode==='all'?'1':'first_seen>= '+(this.now()-day);
+    if(options.summaryOnly){
+      const ids=this.db.prepare(`SELECT id FROM radar_items WHERE ${where} ORDER BY ${mode==='all'?'coalesce(published,first_seen)':'first_seen'} DESC,id DESC LIMIT 50 OFFSET ?`).all(page*50);
+      const snapshot=this._decoratedCatalogSnapshot(at);
+      const decorated=snapshot.events;
+      return {
+        summaryOnly:true,
+        items:ids.slice(0,25).map(row=>({id:row.id})),
+        total:ids.length,
+        progressCount:decorated.filter(event=>event.followed&&event.newProgress).length,
+        valueCount:decorated.filter(event=>event.value&&!event.valueStale).length,
+        judged:snapshot.result?.judged||0,
+        analyzed:snapshot.result?.size||0,
+        queue:this.queueStatus(),
+      };
+    }
     const items=this.db.prepare(`SELECT *, (SELECT group_concat(label,' · ') FROM radar_origins WHERE item_id=radar_items.id) AS sources
       FROM radar_items WHERE ${where} ORDER BY ${mode==='all'?'coalesce(published,first_seen)':'first_seen'} DESC,id DESC LIMIT 51 OFFSET ?`).all(page*50);
     const rows=this._withOrigins(items.slice(0,50));
-    const overview=this._allEvents(at);
-    const decorated=this._decorateEvents(overview.events,{now:at});
+    const snapshot=this._decoratedCatalogSnapshot(at);
+    const decorated=snapshot.events;
     return {items:rows,more:items.length>50,count,sources:this.status(),
-      merged:overview.events.filter(event=>event.decision).length,
+      merged:snapshot.rawEvents.filter(event=>event.decision).length,
       progressCount:decorated.filter(event=>event.followed&&event.newProgress).length,
       followCount:this.db.prepare('SELECT count(*) AS n FROM radar_follows').get().n,
       valueCount:decorated.filter(event=>event.value&&!event.valueStale).length,
-      totalValueCandidates:overview.events.length,judged:overview.result?.judged||0,analyzed:overview.result?.size||0,
+      totalValueCandidates:snapshot.rawEvents.length,judged:snapshot.result?.judged||0,analyzed:snapshot.result?.size||0,
       categories:editorialCategoriesFor(this.accountContext()),
       ai:{usage:this.usage.usage(at)},queue:this.queueStatus(),
       ...(mode==='basket'?{topics:this.db.prepare(`SELECT t.id,t.event_id AS eventId,t.title,t.thesis,t.angle,t.reader_benefit AS readerBenefit,t.format,t.score
@@ -1059,7 +1153,7 @@ export class Radar {
     const {events}=this._allEvents(this.now());
     const event=events.find(item=>String(item.id)===key);
     if(!event)throw new Error('事件不存在或已超出分析范围');
-    const value=this._values().get(key)||null;
+    const value=this._values([key]).get(key)||null;
     const job=(async()=>{
       await generateRadarTopics({db:this.db,models:this._guarded(models),event,accountContext:this.accountContext(),value,now:this.now()});
       return {eventId:key,topics:this._topics().get(key)||[]};
@@ -1165,7 +1259,7 @@ export class Radar {
     const topicIds=(Array.isArray(value.topicIds)?value.topicIds:[]).map(Number).filter(Number.isSafeInteger);
     const now=this.now();
     const {events}=this._allEvents(now,168);
-    const topicsMap=this._topics(), values=this._values();
+    const topicsMap=this._topics(), values=this._values(events.map(event=>String(event.id)));
     const eventById=new Map(events.map(event=>[String(event.id),event]));
     const rowById=new Map();
     for(const event of events)for(const row of event.items||[])rowById.set(Number(row.id),row);

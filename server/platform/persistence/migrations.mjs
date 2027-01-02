@@ -943,6 +943,7 @@ export function runDatabaseMigrations(db, migrateSchema) {
           source TEXT PRIMARY KEY, minutes INTEGER DEFAULT 0, due INTEGER DEFAULT 0,
           checked INTEGER, added INTEGER DEFAULT 0, error TEXT DEFAULT '');
         CREATE INDEX IF NOT EXISTS radar_time ON radar_items(coalesce(published,first_seen) DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS radar_items_picked ON radar_items(id) WHERE picked=1;
         CREATE TABLE IF NOT EXISTS radar_runs(
           id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, started INTEGER NOT NULL,
           finished INTEGER NOT NULL, duration_ms INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL,

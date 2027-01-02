@@ -146,6 +146,7 @@ export async function handleSystemRoutes(context) {
           grouped:searchParams.get('grouped')==='1',
           allRelevance:searchParams.get('allRelevance')==='1',
           topic:String(searchParams.get('topic')||'').slice(0,80),
+          summaryOnly:searchParams.get('summaryOnly')==='1',
         };
         json(response,200,briefRequest?await radar.analyzeTopic(mode,{...options,digest:(await body(request)).digest},models):radar.list(mode,page,options));
       } else if(request.method==='GET' && pathname==='/api/radar/sources'){

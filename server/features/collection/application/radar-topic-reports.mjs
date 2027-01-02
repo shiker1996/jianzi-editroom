@@ -10,12 +10,25 @@ function shingles(text){
 }
 
 const reportText=summary=>cleanSummary(String(summary||'').replace(/\bimg src="[^"]*"(?:\s+[\w-]+="[^"]*")*/gi,' '),12000).replace(/(?:brbr|blockquote)/gi,' ').trim();
+const itemNormCache=new WeakMap();
+
+function normalizedItem(item){
+  if(item&&typeof item==='object'){
+    let cached=itemNormCache.get(item);
+    if(!cached){
+      cached={head:normalize(item.title),body:normalize(reportText(item.summary)),parts:null};
+      itemNormCache.set(item,cached);
+    }
+    return cached;
+  }
+  return {head:normalize(item?.title),body:normalize(reportText(item?.summary)),parts:null};
+}
 
 export function distinctStories(rows){
   const unique=[];
   for(const row of rows){
-    const candidate={...row,id:Number(row.item.id),head:normalize(row.item.title),
-      body:normalize(reportText(row.item.summary))};
+    const norm=normalizedItem(row.item);
+    const candidate={...row,id:Number(row.item.id),head:norm.head,body:norm.body,_norm:norm};
     if(!unique.some(other=>sameStory(candidate,other)))unique.push(candidate);
   }
   return unique;
@@ -28,12 +41,12 @@ function sameStory(a,b){
   if(a.body===b.body)return true;
   const threshold=a.head===b.head?0.68:0.9;
   if(a.head!==b.head&&Math.min(a.body.length,b.body.length)<threshold*Math.max(a.body.length,b.body.length))return false;
-  a.parts??=shingles(a.body);
-  b.parts??=shingles(b.body);
+  const aParts=a._norm?(a._norm.parts??=shingles(a.body)):(a.parts??=shingles(a.body));
+  const bParts=b._norm?(b._norm.parts??=shingles(b.body)):(b.parts??=shingles(b.body));
   let common=0;
-  for(const part of a.parts)if(b.parts.has(part))common++;
-  if(a.head===b.head&&common>=0.55*Math.min(a.parts.size,b.parts.size))return true;
-  return common>=threshold*(a.parts.size+b.parts.size-common);
+  for(const part of aParts)if(bParts.has(part))common++;
+  if(a.head===b.head&&common>=0.55*Math.min(aParts.size,bParts.size))return true;
+  return common>=threshold*(aParts.size+bParts.size-common);
 }
 
 function excerpt(text,key,limit){

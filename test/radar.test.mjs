@@ -507,3 +507,37 @@ test('事件概览基于已确认事实展示结构化事件速读与证据边�
   assert.ok(radar.includes('drawerSectionHead("TIMELINE & BOUNDARIES","时间线与边界")'));
   assert.ok(!radar.includes('eventCardTextList'),'旧的事实清单渲染器已移除，避免事实双份维护');
 });
+
+test('雷达后台轮询支持 summaryOnly 轻量快照，字段与完整列表对齐且不携带大字段', (t) => {
+  const { radar } = setup(t);
+  const now = Date.now();
+  radar.save('direct:a', 'A', [
+    { url: 'https://example.com/s1', title: '“AI 编程”发布更新', summary: '长正文'.repeat(200), publishedAt: new Date(now - 60000).toISOString() },
+    { url: 'https://example.com/s2', title: '“AI 编程”社区讨论', summary: '长正文'.repeat(200), publishedAt: new Date(now - 30000).toISOString() },
+  ]);
+  const fullEvents = radar.list('events', 0, { grouped: true, groupBy: 'who' });
+  const summaryEvents = radar.list('events', 0, { grouped: true, groupBy: 'who', summaryOnly: true });
+  assert.equal(summaryEvents.summaryOnly, true);
+  assert.equal(summaryEvents.total, fullEvents.total);
+  assert.deepEqual(summaryEvents.items.map(i => i.id), fullEvents.items.slice(0, 25).map(i => i.id));
+  assert.equal(summaryEvents.progressCount, fullEvents.progressCount);
+  assert.equal(summaryEvents.followedTopicUpdates, fullEvents.followedTopicUpdates);
+  assert.equal(summaryEvents.analyzed, fullEvents.analyzed);
+  assert.equal(summaryEvents.judged, fullEvents.judged);
+  assert.equal(summaryEvents.valueCount, fullEvents.valueCount);
+  assert.equal(summaryEvents.catalog.cards, fullEvents.catalog.cards);
+  assert.equal(summaryEvents.topicTotal, fullEvents.topicTotal);
+  assert.equal(summaryEvents.grouped, undefined);
+  assert.equal(summaryEvents.sources, undefined);
+  assert.equal(summaryEvents.topicRanking, undefined);
+
+  const fullLatest = radar.list('latest', 0);
+  const summaryLatest = radar.list('latest', 0, { summaryOnly: true });
+  assert.equal(summaryLatest.summaryOnly, true);
+  assert.equal(summaryLatest.total, fullLatest.items.length);
+  assert.deepEqual(summaryLatest.items.map(i => i.id), fullLatest.items.slice(0, 25).map(i => i.id));
+  assert.equal(summaryLatest.sources, undefined);
+
+  const radarUi = fs.readFileSync(new URL('../public/src/views/radar.js', import.meta.url), 'utf8');
+  assert.match(radarUi, /\/api\/radar\/items\?\$\{queryStr\}\$\{queryStr\?"&":""\}summaryOnly=1/);
+});
