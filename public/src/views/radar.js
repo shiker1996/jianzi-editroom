@@ -64,12 +64,17 @@ function activityNotice(){
 }
 
 function updateBannerHtml(){
-  return `<div class="radar-update-banner" data-radar-update-banner role="status" aria-live="polite" ${pendingUpdate?"":"hidden"}><span class="radar-update-dot" aria-hidden="true"></span><span data-update-copy>${esc(pendingUpdate)}</span><button type="button" class="primary-button" data-apply-updates>点击刷新</button></div>`;
+  return `<div class="radar-update-banner" data-radar-update-banner role="status" aria-live="polite" ${pendingUpdate?"":"hidden"}><span class="radar-update-dot" aria-hidden="true"></span><span data-update-copy>${esc(pendingUpdate)}</span></div>`;
 }
 
 function renderUpdateBanner(){
   const banner=root.querySelector("[data-radar-update-banner]");
   if(!banner)return;
+  const refresh=root.querySelector("[data-apply-updates]");
+  if(refresh&&pendingUpdate){
+    refresh.className="primary-button";
+    banner.append(refresh);
+  }
   banner.hidden=!pendingUpdate;
   const copy=banner.querySelector("[data-update-copy]");
   if(copy)copy.textContent=pendingUpdate;
@@ -871,7 +876,7 @@ export default async function renderRadar(externalRoute){
     </nav>
     <div class="radar-toolbar">
       ${currentBatch?`<button class="ghost-button radar-continue-batch" data-continue-batch="${esc(currentBatch.id)}" title="继续当前创作记录：${esc(currentBatch.title||"")}">继续当前创作记录 →</button>`:""}
-      <button class="text-button" data-reload>刷新列表</button>
+      <button type="button" class="text-button" data-apply-updates>点击刷新</button>
       <button class="text-button" data-go="sources">采集源与雷达设置 →</button>
       ${["hot","rising","events"].includes(mode)&&!legacy?`<button class="ghost-button" data-relevance-toggle aria-pressed="${showAllRelevance}">${showAllRelevance?"返回账号筛选":"查看全量事件"} · 隐藏无关 ${data.excludedCount||0}</button>`:""}
       <button class="ghost-button" data-curated-basket ${data.count?"":"disabled"}>建立创作记录 · ${data.count||0}</button>
@@ -1249,7 +1254,7 @@ async function handleRadarClick(e){
     if("relevanceToggle" in d){showAllRelevance=!showAllRelevance;topic="";page=0;if(showAllRelevance)eventView="all";}
     if(d.hotSort){mode=d.hotSort;page=0;history.replaceState(null,"","#radar/"+mode);}
     if(d.pick)await post("pick",{id:Number(d.pick),picked:b.getAttribute("aria-pressed")!=="true"});
-    if("reload" in d||"applyUpdates" in d){pendingUpdate="";}
+    if("applyUpdates" in d){pendingUpdate="";}
     if(d.queueRetry){
       const result=await post(d.queueRetry);
       toast(result.deduplicated?"任务已在队列中，无需重复提交":"已重新入队，后台会继续处理，完成后会提示刷新");
