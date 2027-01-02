@@ -12,6 +12,7 @@ const RADAR_CATALOG_LIMIT = 100;
 export const RADAR_CATALOG_TAG_LIMIT = RADAR_CATALOG_LIMIT;
 export const RADAR_CATALOG_CARD_LIMIT = RADAR_CATALOG_LIMIT;
 export const RADAR_CATALOG_PRIORITY_LIMIT = 20;
+export const RADAR_CATALOG_RETENTION_HOURS = 168;
 
 const RADAR_ACTION_TYPES = Object.freeze([
   '发布', '产品更新', '开源', '融资', '收购', '裁员', '诉讼', '合作',
@@ -541,7 +542,7 @@ export async function generateRadarEventCards({ db, models, modelConfig, target,
 }
 
 export async function refreshRadarCatalog({ db, models, modelConfig = null, events = [], accountContext = {}, store = null, root = process.cwd(), now = Date.now(),
-  tagLimit = RADAR_CATALOG_TAG_LIMIT, cardLimit = RADAR_CATALOG_CARD_LIMIT, priorityEventIds = [] }) {
+  tagLimit = RADAR_CATALOG_TAG_LIMIT, cardLimit = RADAR_CATALOG_CARD_LIMIT, priorityEventIds = [], retentionHours = RADAR_CATALOG_RETENTION_HOURS }) {
   initCatalogCache(db);
   const categories = editorialCategoryConfigFor(accountContext);
   const system = buildTagPrompt(categories);
@@ -551,22 +552,28 @@ export async function refreshRadarCatalog({ db, models, modelConfig = null, even
   // tag/card coverage.
   const scopeLimit = Math.max(0, Math.min(Number(tagLimit) || 0, Number(cardLimit) || 0));
   const target = selectRadarCatalogTargets(ordered, scopeLimit, priorityEventIds);
-  // Drop rows outside the new shared scope BEFORE generating. This guarantees
-  // the tags stage never writes outside the current target and that any card
-  // row seen during a run belongs to a target that has (or is getting) tags.
+  // Generation stays capped by scopeLimit, while already-generated tags and
+  // cards are retained for active events inside the 7-day radar window so
+  // 3d/7d topic rankings keep their historical context without extra LLM calls.
   // Card version history and lineage ledgers remain untouched.
   let pruned = { tags: 0, cards: 0 };
   if (target.length) {
-    const keys = [...new Set(target.map((event) => String(event.catalogId || event.id)).filter(Boolean))];
-    if (keys.length) {
-      const placeholders = keys.map(() => '?').join(',');
+    const retentionMs = Math.max(0, Number(retentionHours) || 0) * 3600000;
+    const cutoff = now - retentionMs;
+    const keepKeys = [...new Set([
+      ...target.map((event) => String(event.catalogId || event.id)),
+      ...ordered.filter((event) => Number(event.time || 0) >= cutoff).map((event) => String(event.catalogId || event.id)),
+    ].filter(Boolean))];
+    if (keepKeys.length) {
       // A manually enriched card stays available while its event is active, even outside automatic coverage.
       const enriched = new Set(db.prepare("SELECT item_id FROM radar_details WHERE content<>''").all().map(row=>row.item_id));
-      const retained = ordered.filter(e=>e.items?.some(i=>enriched.has(i.id))).map(e=>String(e.catalogId||e.id));
+      const cardKeepKeys = [...new Set([
+        ...keepKeys,
+        ...ordered.filter(e=>e.items?.some(i=>enriched.has(i.id))).map(e=>String(e.catalogId||e.id)),
+      ].filter(Boolean))];
       pruned = {
-        tags: Number(db.prepare(`DELETE FROM radar_event_tags WHERE event_id NOT IN (${placeholders})`).run(...keys).changes || 0),
-        cards: Number(db.prepare(`DELETE FROM radar_event_cards WHERE event_id NOT IN (${placeholders})
-          AND event_id NOT IN (SELECT value FROM json_each(?))`).run(...keys,JSON.stringify(retained)).changes || 0),
+        tags: Number(db.prepare('DELETE FROM radar_event_tags WHERE event_id NOT IN (SELECT value FROM json_each(?))').run(JSON.stringify(keepKeys)).changes || 0),
+        cards: Number(db.prepare('DELETE FROM radar_event_cards WHERE event_id NOT IN (SELECT value FROM json_each(?))').run(JSON.stringify(cardKeepKeys)).changes || 0),
       };
     }
   }
