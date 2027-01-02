@@ -235,14 +235,16 @@ test('热点雷达浏览器闭环：采集入队自动推荐、反馈、关注�
       assert.equal(firstIngest.added, 3);
       assert.equal(firstIngest.queue.active, true);
       assert.ok(firstIngest.queue.running?.kind === 'analyze' || firstIngest.queue.queued?.some(job => job.kind === 'analyze'));
-      await page.click('#view-radar [data-reload]');
+      assert.equal((await page.$$('#view-radar [data-apply-updates]')).length,1);
+      await page.click('#view-radar .radar-toolbar [data-apply-updates]');
       await page.waitForSelector('#view-radar [data-radar-activity]:not([hidden])', { visible: true, timeout: 5000 });
       assert.match(await page.$eval('#view-radar [data-radar-activity]', node => node.innerText), /AI 分析队列正在执行|等待处理/);
       await page.waitForFunction(() => document.querySelector('#view-radar [data-radar-activity]')?.hidden === true, { timeout: 30000 });
       await page.waitForSelector('#view-radar [data-radar-update-banner]:not([hidden])', { visible: true, timeout: 15000 });
       assert.match(await page.$eval('#view-radar [data-radar-update-banner]', node => node.innerText), /新事件|新进展|最新分析结果/);
       assert.equal((await page.$$('#view-radar .radar-news-item')).length, 0, '未点击手动刷新前不自动重绘列表');
-      await page.click('#view-radar [data-apply-updates]');
+      assert.equal((await page.$$('#view-radar [data-apply-updates]')).length,1);
+      await page.click('#view-radar [data-radar-update-banner] [data-apply-updates]');
       await page.waitForFunction(() => document.querySelectorAll('#view-radar .radar-news-item').length === 2, { timeout: 15000 });
       await page.waitForFunction(() => document.querySelector('#view-radar [data-radar-update-banner]')?.hidden === true, { timeout: 15000 });
       const listRows = await page.evaluate(() => [...document.querySelectorAll('#view-radar .radar-news-item')].map((row) => ({
@@ -353,7 +355,8 @@ test('热点雷达浏览器闭环：采集入队自动推荐、反馈、关注�
       assert.equal(progressIngested.queue.active, true, '采集入库后应自动生产分析任务');
       await waitForInference(workbench, queue => !queue.active && queue.last?.status === 'completed' && queue.last.kind === 'evaluate');
       await page.waitForSelector('#view-radar [data-radar-update-banner]:not([hidden])', { visible: true, timeout: 30000 });
-      await page.click('#view-radar [data-apply-updates]');
+      assert.equal((await page.$$('#view-radar [data-apply-updates]')).length,1);
+      await page.click('#view-radar [data-radar-update-banner] [data-apply-updates]');
       await page.waitForFunction(() => document.querySelector('#view-radar .radar-context')?.innerText.includes('4 条参与'), { timeout: 15000 });
       await page.click('#view-radar [data-tab="following"]');
       await page.waitForSelector('#view-radar .radar-news-item', { visible: true, timeout: 15000 });
